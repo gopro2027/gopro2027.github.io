@@ -1,0 +1,76 @@
+# Rebuilds the landing page's controller demo -- the firmware's own LVGL UI compiled to WebAssembly
+# -- and commits the artifact to public/lvgl/.
+#
+# Deliberately separate from nextjs.yml: a Pages deploy must never be able to fail because the
+# firmware repo moved. The committed artifact is what deploys; this is what refreshes it.
+#
+# Trigger it by hand after a firmware UI change, or let the weekly run pick it up. The firmware repo
+# can also fire it on pushes to main via repository_dispatch with event type `firmware-updated`.
+name: build-lvgl-demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild even if the firmware SHA has not changed"
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [firmware-updated]
+  schedule:
+    # Mondays, 05:00 UTC
+    - cron: "0 5 * * 1"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: build-lvgl-demo
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          # Must match EMSDK_IMAGE in the firmware's tools/ui_preview/web/build.sh, so a local
+          # Docker build and this one produce the same artifact.
+          version: 7.0.5
+          actions-cache-folder: emsdk-cache
+
+      # The firmware checkout and LVGL clone are the slow part of a cold run.
+      - name: Cache firmware and LVGL checkouts
+        uses: actions/cache@v4
+        with:
+          path: oasman-nextjs/node_modules/.cache/lvgl-demo
+          key: lvgl-demo-src-${{ hashFiles('oasman-nextjs/scripts/build-lvgl-demo.mjs') }}
+
+      - name: Build
+        working-directory: ./oasman-nextjs
+        run: node scripts/build-lvgl-demo.mjs ${{ (inputs.force || github.event_name == 'repository_dispatch') && '--force' || '' }}
+
+      - name: Show result
+        run: cat oasman-nextjs/public/lvgl/build-info.json
+
+      - name: Open a PR if the artifact changed
+        uses: peter-evans/create-pull-request@v6
+        with:
+          add-paths: oasman-nextjs/public/lvgl
+          branch: lvgl-demo-update
+          commit-message: "Rebuild LVGL controller demo from firmware"
+          title: "Rebuild LVGL controller demo from firmware"
+          body: |
+            Rebuilt `public/lvgl/` from the current firmware `main`.
+
+            Check the demo at `/#demo` on the preview before merging: this is the firmware UI
+            itself, so a firmware change can alter it in ways the diff does not show.
+          delete-branch: true

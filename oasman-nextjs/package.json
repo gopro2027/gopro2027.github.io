@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "postbuild": "node scripts/copy-oasman.js",
+    "build:lvgl-demo": "node scripts/build-lvgl-demo.mjs",
     "start": "next start",
     "lint": "eslint ."
   },

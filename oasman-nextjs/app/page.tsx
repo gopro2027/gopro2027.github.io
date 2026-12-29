@@ -5,7 +5,7 @@ import dynamic from "next/dynamic"
 import { ArrowUpRight } from "lucide-react"
 import InstagramEmbed from "./InstagramEmbed"
 import PrintfulHatEmbed from "./PrintfulHatEmbed"
-import ControllerEmulator from "./ControllerEmulator"
+import LvglControllerDemo from "./LvglControllerDemo"
 
 // Three.js uses browser APIs, so this must be client-only.
 const PCBViewer = dynamic(() => import("./PCBViewer"), {
@@ -276,11 +276,11 @@ export default function Home() {
             }}
           >
             <div style={{ display: "flex", justifyContent: "center" }}>
-              <ControllerEmulator />
+              <LvglControllerDemo />
             </div>
 
             <div>
-              <h3 className="oas-h3">Full mock demo of the controller</h3>
+              <h3 className="oas-h3">The controller firmware, running in your browser</h3>
               <div style={{ marginTop: "1.75rem" }}>
                 {[
                   {
@@ -289,7 +289,7 @@ export default function Home() {
                   },
                   {
                     k: "Presets",
-                    v: "Tap 1–5 to pick a stance.",
+                    v: "Pick a stance 1–5, then Load to air to it — or Save the current height into it.",
                   },
                   {
                     k: "Settings",

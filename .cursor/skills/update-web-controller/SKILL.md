@@ -6,9 +6,9 @@ disable-model-invocation: true
 
 # Update Web Bluetooth Controller from Firmware
 
-This website hosts a real, working controller at the `/controller` route that talks to the OAS-MAN manifold over Web Bluetooth. Unlike the demo emulator, it is NOT a UI clone of the LVGL screen — it mirrors the BLE wire protocol and exposes the same features through standard web UI. This skill ports new firmware/protocol features into that web controller.
+This website hosts a real, working controller at the `/controller` route that talks to the OAS-MAN manifold over Web Bluetooth. It is NOT a UI clone of the LVGL screen — it mirrors the BLE wire protocol and exposes the same features through standard web UI. This skill ports new firmware/protocol features into that web controller.
 
-For the separate, non-functional UI mock, use the `update-controller-demo` skill instead.
+The landing page's `#demo` section is a different thing entirely: the firmware's own LVGL UI compiled to WebAssembly (see `oasman-nextjs/scripts/build-lvgl-demo.mjs`). It needs no manual syncing, and this skill does not touch it.
 
 ## Source of truth and target
 
@@ -83,7 +83,7 @@ The single most important question is whether the **wire format** changed (new c
 - Keep label strings consistent with firmware/app wording where it helps users.
 - Use existing `controls.tsx` primitives rather than new bespoke styling.
 - Confirm 0-based vs 1-based: profiles/presets are 0-based on the wire, shown 1-based in the UI.
-- Do NOT touch the demo mock `ControllerEmulator.tsx` or `globals.css` `.ctrl-*` classes — those belong to the `update-controller-demo` skill.
+- Do NOT touch the landing page's controller demo (`LvglControllerDemo.tsx`, `globals.css` `.ctrl-*`). That demo is the firmware's own LVGL UI compiled to WebAssembly, so it tracks firmware automatically — there is nothing to port into it by hand. It is rebuilt by `oasman-nextjs/scripts/build-lvgl-demo.mjs`.
 
 ### Step 4: Verify
 

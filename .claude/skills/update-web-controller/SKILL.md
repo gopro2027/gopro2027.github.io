@@ -1,13 +1,13 @@
 ---
 name: update-web-controller
-description: Update the real, working Web Bluetooth controller on the website (oasman-nextjs/app/controller, the /controller page) to match the latest OAS-MAN firmware — BLE commands, packet layouts and string field sizes, status bits, and config fields from the wireless controller (LVGL Wireless_Controller), the manifold (OASMan_ESP32), ESP32_SHARED_LIBS, and the Flutter app. Use whenever the user asks to update, sync, or port firmware changes into the web controller, website controller, or browser/Bluetooth controller, however they phrase it — e.g. "run the update skill", "update the web controller with the latest from the wireless controller", "port this firmware PR to the site", or changes to OTA/Wi-Fi, config, or status packets. Not for the non-functional controller demo/emulator (that is update-controller-demo).
+description: Update the real, working Web Bluetooth controller on the website (oasman-nextjs/app/controller, the /controller page) to match the latest OAS-MAN firmware — BLE commands, packet layouts and string field sizes, status bits, and config fields from the wireless controller (LVGL Wireless_Controller), the manifold (OASMan_ESP32), ESP32_SHARED_LIBS, and the Flutter app. Use whenever the user asks to update, sync, or port firmware changes into the web controller, website controller, or browser/Bluetooth controller, however they phrase it — e.g. "run the update skill", "update the web controller with the latest from the wireless controller", "port this firmware PR to the site", or changes to OTA/Wi-Fi, config, or status packets.
 ---
 
 # Update Web Bluetooth Controller from Firmware
 
-This website hosts a real, working controller at the `/controller` route that talks to the OAS-MAN manifold over Web Bluetooth. Unlike the demo emulator, it is NOT a UI clone of the LVGL screen — it mirrors the BLE wire protocol and exposes the same features through standard web UI. This skill ports new firmware/protocol features into that web controller.
+This website hosts a real, working controller at the `/controller` route that talks to the OAS-MAN manifold over Web Bluetooth. It is NOT a UI clone of the LVGL screen — it mirrors the BLE wire protocol and exposes the same features through standard web UI. This skill ports new firmware/protocol features into that web controller.
 
-For the separate, non-functional UI mock, use the `update-controller-demo` skill instead (currently Cursor-only, at `.cursor/skills/update-controller-demo/SKILL.md`).
+The landing page's `#demo` section is a different thing entirely: the firmware's own LVGL UI compiled to WebAssembly (see `oasman-nextjs/scripts/build-lvgl-demo.mjs`). It needs no manual syncing, and this skill does not touch it.
 
 A Cursor copy of this skill lives at `.cursor/skills/update-web-controller/SKILL.md`. Keep the two in sync when the workflow changes — except invocation: the Cursor copy sets `disable-model-invocation: true`, while this copy deliberately omits it so plain-English requests find it.
 
@@ -116,7 +116,7 @@ Port any drift found alongside the requested change, and call it out separately 
 - Keep label strings consistent with firmware/app wording where it helps users.
 - Use existing `controls.tsx` primitives rather than new bespoke styling.
 - Confirm 0-based vs 1-based: profiles/presets are 0-based on the wire, shown 1-based in the UI.
-- Do NOT touch the demo mock `ControllerEmulator.tsx` or `globals.css` `.ctrl-*` classes — those belong to the `update-controller-demo` skill.
+- Do NOT touch the landing page's controller demo (`LvglControllerDemo.tsx`, `globals.css` `.ctrl-*`). That demo is the firmware's own LVGL UI compiled to WebAssembly, so it tracks firmware automatically — there is nothing to port into it by hand. It is rebuilt by `oasman-nextjs/scripts/build-lvgl-demo.mjs`.
 
 ### Step 5: Verify
 
