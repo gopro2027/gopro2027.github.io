@@ -191,9 +191,13 @@ function splitCase(root) {
     throw new Error(`${CASE_STL}: expected 3 shells (case + 2 buttons), found ${parts.length}`)
 
   mkdirSync(MODELS, { recursive: true })
-  const names = ["controller-case", "controller-button-large", "controller-button-small"]
+  // Largest first: the case, then the wide cap, then the small one. The wide cap is not shipped --
+  // it plugs a hole that is really the USB-C cutout, and the page shows a USB-C port there -- but
+  // it is still split out, because finding it is how we know the other two are what we think.
+  const names = ["controller-case", null, "controller-button"]
   const sizes = {}
   parts.forEach((p, i) => {
+    if (!names[i]) return
     const file = `${names[i]}.stl`
     writeStl(join(MODELS, file), p.group)
     const bytes = readFileSync(join(MODELS, file))

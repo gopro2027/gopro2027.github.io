@@ -3,19 +3,18 @@ import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js"
 
 /**
  * The controller, in three dimensions: the printed case from the firmware repo, with the real
- * firmware UI running on a texture in the screen aperture and the side button clickable.
+ * firmware UI running on a texture in the screen aperture and the BOOT button clickable.
  *
  * Vanilla Three.js on purpose, for the same reason PCBViewer.tsx is: @react-three/fiber bundles a
  * react-reconciler that reads React-version-specific internals, and breaks when the host app's
  * React differs from what fiber expects.
  *
  * Geometry note: the STLs are a print layout, not an assembly. The case sits at X 26.76..102.06,
- * Y -86.75..-33.75, Z 0..19 (millimetres), and the two button parts lie flat on the bed below it
- * rather than in their holes. Everything below seats them, so the constants are measured from the
- * mesh rather than guessed -- see the openings found in the walls.
+ * Y -86.75..-33.75, Z 0..19 (millimetres) and the button cap lies flat on the bed beside it, so
+ * everything below seats it. Every constant here was measured off the mesh rather than guessed.
  */
 
-/** Where scripts/ puts the split shells. */
+/** Where scripts/build-lvgl-demo.mjs puts the split shells and the etch mask. */
 const MODELS = "/models"
 
 // ─── Measured from controller-case.stl ────────────────────────────────────────────────────────
@@ -23,39 +22,81 @@ const MODELS = "/models"
 const CASE = { x0: 26.76, x1: 102.06, y0: -86.75, y1: -33.75, z0: 0, z1: 19 }
 /** Inner cavity, i.e. the screen aperture: walls are 2.5 mm thick. */
 const APERTURE = { x0: 29.26, x1: 99.26, y0: -85.25, y1: -35.25 }
-/** The single opening in the +X wall, which the large button caps. */
-const BIG_BUTTON = { y: -60.25, z: 11.09 }
-/** The pair of openings in the +Y wall, which take the small button. */
-const SMALL_BUTTONS = [
-  { x: 41.71, z: 11.45 },
-  { x: 57.3, z: 11.45 },
-]
 
-/** The invisible target around the large button, in millimetres: roomy enough to hit. */
-const BUTTON_HIT = { wide: 17, tall: 14, deep: 7 }
-/** How far a button sinks when pressed, in millimetres. */
+/** The 12.9 x 7.4 mm opening in the +X wall. Not a button: the USB-C port lives behind it. */
+const USB_C = { y: -60.25, z: 11.09 }
+
+/** The two 5.2 x 3.2 mm openings in the +Y wall.
+ *
+ *  +X points down on screen (see ROOT_TURN), so the smaller X is the upper of the two: that one is
+ *  the BOOT button, which is the only one the firmware reads at runtime. The lower is the power
+ *  button, wired to hardware the preview does not simulate, so it is geometry only. */
+const BOOT_BUTTON = { x: 41.71, z: 11.45 }
+const POWER_BUTTON = { x: 57.3, z: 11.45 }
+
+/** The invisible target around the BOOT button, in millimetres: roomy enough to hit.
+ *
+ *  Kept clear of the power button 15.6 mm away, so a click never picks the wrong one. */
+const BUTTON_HIT = { wide: 12, tall: 11, deep: 7 }
+/** How far the button sinks when pressed, in millimetres. */
 const PRESS_TRAVEL = 0.9
 /** The screen sits a hair below the top rim so the bezel reads as a bezel. */
 const SCREEN_INSET = 0.6
 
+/** The black border between the glass and the lit area, in millimetres.
+ *
+ *  The glass fills the whole 70 x 50 aperture but the lit part does not, so fitting the panel to
+ *  the aperture leaves daylight at its ends. Sides are even; whatever is left along the case's
+ *  length after a 240x320 panel goes above and below, the larger share below: 3.5 up, 5.2 down. */
+const BEZEL = { side: 2, top: 3.5 }
+
+/** The case is 75 mm along X and 53 along Y, and it is held with X upright -- a tall remote.
+ *
+ *  -PI/2 and not +PI/2: that puts the USB-C opening at the bottom and the two buttons on the top
+ *  right, which is how the case is actually held. The screen plane is turned to match, below. */
+const ROOT_TURN = -Math.PI / 2
+
 const CASE_COLOR = 0x15171c
 const BUTTON_COLOR = 0x2b2f38
+const METAL_COLOR = 0x8b9099
+const DARK_COLOR = 0x05060a
 
 export type ScreenHit = { x: number; y: number }
 
 export type SceneCallbacks = {
   /** A pointer landed on the screen, in canvas pixels. */
   onScreen: (hit: ScreenHit | null, down: boolean) => void
-  /** The large side button went down or up. */
+  /** The BOOT button went down or up. */
   onButton: (down: boolean) => void
   /** The user asked to look at the screen head-on, by clicking it while angled away. */
   onFocusChange: (focused: boolean) => void
 }
 
-/** The resting pose: angled, so it reads as an object rather than a picture of one. */
+/** The resting pose: angled, so it reads as an object rather than a picture of one.
+ *
+ *  After ROOT_TURN the button wall's normal points along +X, and a camera on +Z sees that face
+ *  only while the yaw is negative. A button nobody can see is a button nobody presses. */
 const ANGLED = { yaw: -0.62, pitch: 0.42 }
 /** Head-on, for actually using the UI. */
 const FOCUSED = { yaw: 0, pitch: 0 }
+
+/** A rounded-end slot, the shape of a USB-C mouth. Built in the XY plane. */
+function stadium(w: number, h: number) {
+  const s = new THREE.Shape()
+  const r = h / 2
+  const x = Math.max(w / 2 - r, 0.001)
+  s.absarc(x, 0, r, -Math.PI / 2, Math.PI / 2, false)
+  s.absarc(-x, 0, r, Math.PI / 2, Math.PI * 1.5, false)
+  s.closePath()
+  return s
+}
+
+/** Extrude a shape `depth` deep and pull it back, so it occupies local z -depth..0. */
+function extrudeBack(shape: THREE.Shape, depth: number) {
+  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 12 })
+  g.translate(0, 0, -depth)
+  return g
+}
 
 export class ControllerScene {
   private renderer: THREE.WebGLRenderer
@@ -66,11 +107,13 @@ export class ControllerScene {
   private rig = new THREE.Group()
 
   private screenMesh: THREE.Mesh | null = null
+  /** The dark glass filling the aperture, which the lit area sits inside. */
+  private glassMesh: THREE.Mesh | null = null
   private caseMesh: THREE.Mesh | null = null
-  private bigButton: THREE.Mesh | null = null
+  private bootButton: THREE.Mesh | null = null
   /** An invisible, generous stand-in for the button, so the ray has something to hit. */
-  private bigButtonHit: THREE.Mesh | null = null
-  private bigButtonHome = 0
+  private bootButtonHit: THREE.Mesh | null = null
+  private bootButtonHome = 0
   private texture: THREE.CanvasTexture
 
   private raycaster = new THREE.Raycaster()
@@ -88,6 +131,7 @@ export class ControllerScene {
   private pressedButton = false
   private last = { x: 0, y: 0 }
   private fitHalf = { w: 0, h: 0 }
+  private lastCanvas = ""
 
   private disposed = false
 
@@ -115,9 +159,7 @@ export class ControllerScene {
     this.scene.add(this.rig)
     this.rig.add(this.root)
     this.root.add(this.model)
-    // The case is 75 mm along X and 53 along Y, and the screen's long axis runs along X, so
-    // the controller is held with X upright -- a tall remote, as in the product photo.
-    this.root.rotation.z = Math.PI / 2
+    this.root.rotation.z = ROOT_TURN
 
     this.scene.add(new THREE.AmbientLight(0xffffff, 0.55))
     const key = new THREE.DirectionalLight(0xffffff, 1.5)
@@ -137,11 +179,9 @@ export class ControllerScene {
 
   private async load() {
     const loader = new STLLoader()
-    const url = (n: string) => `${MODELS}/controller-${n}.stl`
-    const [caseGeo, bigGeo, smallGeo] = await Promise.all([
-      loader.loadAsync(url("case")),
-      loader.loadAsync(url("button-large")),
-      loader.loadAsync(url("button-small")),
+    const [caseGeo, capGeo] = await Promise.all([
+      loader.loadAsync(`${MODELS}/controller-case.stl`),
+      loader.loadAsync(`${MODELS}/controller-button.stl`),
     ])
     if (this.disposed) return
 
@@ -161,46 +201,58 @@ export class ControllerScene {
     this.caseMesh = new THREE.Mesh(caseGeo, shell)
     this.model.add(this.caseMesh)
 
-    // The large button caps the +X wall opening. Its printed form lies flat (10 x 7 x 2.5), so
-    // rotating about Y stands its 2.5 mm thickness along X, pointing out of the wall.
-    const big = new THREE.Mesh(bigGeo, cap)
-    this.seat(big, bigGeo, "x", CASE.x1, BIG_BUTTON.y, BIG_BUTTON.z)
-    this.bigButton = big
-    this.bigButtonHome = big.position.x
-    this.model.add(big)
+    // Both caps are the same printed part, seated in the two +Y wall openings.
+    const boot = new THREE.Mesh(capGeo, cap)
+    this.seat(boot, capGeo, BOOT_BUTTON.x, BOOT_BUTTON.z)
+    this.bootButton = boot
+    this.bootButtonHome = boot.position.y
+    this.model.add(boot)
 
-    // The cap is 10 x 7 mm and stands 2.5 mm proud, which from the resting angle is a sliver
-    // a few pixels tall -- too small to hit reliably with a mouse, let alone a thumb. This box
-    // is never drawn; it exists so the ray has a fair target. The case is raycast alongside it,
-    // so a click that lands on the case in front of the box still counts as a miss.
+    const power = new THREE.Mesh(capGeo, cap)
+    this.seat(power, capGeo, POWER_BUTTON.x, POWER_BUTTON.z)
+    this.model.add(power)
+
+    // The cap is 6.4 x 4.4 mm and stands 2.5 mm proud, which from the resting angle is a sliver a
+    // few pixels tall -- too small to hit reliably with a mouse, let alone a thumb. This box is
+    // never drawn; it exists so the ray has a fair target. The case is raycast alongside it, so a
+    // click that lands on the case in front of the box still counts as a miss.
     const hit = new THREE.Mesh(
-      new THREE.BoxGeometry(BUTTON_HIT.deep, BUTTON_HIT.wide, BUTTON_HIT.tall),
+      new THREE.BoxGeometry(BUTTON_HIT.wide, BUTTON_HIT.deep, BUTTON_HIT.tall),
       new THREE.MeshBasicMaterial(),
     )
     hit.visible = false
-    hit.position.set(CASE.x1 + BUTTON_HIT.deep / 2 - 1.5, BIG_BUTTON.y, BIG_BUTTON.z)
-    this.bigButtonHit = hit
+    hit.position.set(BOOT_BUTTON.x, CASE.y1 + BUTTON_HIT.deep / 2 - 1.5, BOOT_BUTTON.z)
+    this.bootButtonHit = hit
     this.model.add(hit)
 
-    for (const slot of SMALL_BUTTONS) {
-      const small = new THREE.Mesh(smallGeo, cap)
-      this.seat(small, smallGeo, "y", CASE.y1, slot.x, slot.z)
-      this.model.add(small)
-    }
+    this.model.add(this.buildUsbC())
 
-    // The screen. The aperture is 70 x 50 mm and the panel is 240x320, so the UI's long axis runs
-    // along the case's X: the controller is held with X vertical.
-    const plane = new THREE.PlaneGeometry(1, 1)
+    // The glass, filling the aperture edge to edge. The lit area is smaller than the hole it sits
+    // in, so without this the ends of the aperture show the case interior instead of black bezel.
+    this.glassMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(APERTURE.y1 - APERTURE.y0, APERTURE.x1 - APERTURE.x0),
+      new THREE.MeshStandardMaterial({ color: 0x050607, roughness: 0.22, metalness: 0.1 }),
+    )
+    this.glassMesh.rotation.set(0, 0, Math.PI / 2)
+    this.glassMesh.position.set(
+      (APERTURE.x0 + APERTURE.x1) / 2,
+      (APERTURE.y0 + APERTURE.y1) / 2,
+      CASE.z1 - SCREEN_INSET - 0.05,
+    )
+    this.model.add(this.glassMesh)
+
+    // The lit area, sat on the glass. The panel is 240x320, so the UI's long axis runs along the
+    // case's X.
     this.screenMesh = new THREE.Mesh(
-      plane,
+      new THREE.PlaneGeometry(1, 1),
       new THREE.MeshBasicMaterial({ map: this.texture, toneMapped: false }),
     )
     this.fitScreen()
     this.orientTexture()
     this.model.add(this.screenMesh)
 
-    // Centre the assembly on its own bounding box, so it turns about its middle rather than
-    // about the corner the print layout happened to start from.
+    // Centre the assembly on its own bounding box, so it turns about its middle rather than about
+    // the corner the print layout happened to start from.
     const local = this.localBox()
     this.model.position.sub(local.getCenter(new THREE.Vector3()))
     // Fit against the box as the camera sees it at rest, which is after root stands it upright.
@@ -208,49 +260,89 @@ export class ControllerScene {
     this.frameCamera(local.applyMatrix4(this.root.matrix))
   }
 
-  /** The assembly's own bounding box.
-   *
-   *  Box3.setFromObject would be the obvious thing, but it measures in world space, and by the
-   *  time the model lands the rig is already turned to its resting angle -- so that returns the
-   *  axis-aligned box of a turned object, which is both larger than the case and off-centre. */
-  private localBox() {
-    const box = new THREE.Box3()
-    for (const child of this.model.children) {
-      const mesh = child as THREE.Mesh
-      if (!mesh.geometry) continue
-      mesh.geometry.computeBoundingBox()
-      mesh.updateMatrix()
-      box.union(mesh.geometry.boundingBox!.clone().applyMatrix4(mesh.matrix))
-    }
-    return box
-  }
-
-  /** Stand a printed-flat button part up in a wall opening. */
-  private seat(
-    mesh: THREE.Mesh,
-    geo: THREE.BufferGeometry,
-    axis: "x" | "y",
-    plane: number,
-    along: number,
-    z: number,
-  ) {
+  /** Stand a printed-flat button cap up in its +Y wall opening. */
+  private seat(mesh: THREE.Mesh, geo: THREE.BufferGeometry, x: number, z: number) {
     geo.computeBoundingBox()
     const bb = geo.boundingBox!
     const size = bb.getSize(new THREE.Vector3())
     const mid = bb.getCenter(new THREE.Vector3())
 
-    // Move the part's own centre to the origin, then stand it up.
-    mesh.geometry = geo
-    if (axis === "x") {
-      mesh.rotation.set(0, Math.PI / 2, 0)
-      mesh.position.set(plane + size.z / 2 - SCREEN_INSET, along, z)
-    } else {
-      mesh.rotation.set(-Math.PI / 2, 0, 0)
-      mesh.position.set(along, plane + size.z / 2 - SCREEN_INSET, z)
+    // The cap is printed lying down, so its 2.5 mm thickness is along Z. Turning it about X stands
+    // that thickness along Y, pointing out of the wall.
+    mesh.rotation.set(-Math.PI / 2, 0, 0)
+    mesh.position.set(x, CASE.y1 + size.z / 2 - SCREEN_INSET, z)
+    // The turn happens about the part's own origin, which the print layout left far from its
+    // centre; this puts the centre where it was asked for.
+    mesh.position.sub(mid.clone().applyEuler(mesh.rotation))
+  }
+
+  /** The USB-C receptacle, recessed in the +X wall opening. */
+  private buildUsbC() {
+    const g = new THREE.Group()
+    // Local X runs along the case's Y, local Y along its Z, and the extrusion inward along +X.
+    g.setRotationFromMatrix(
+      new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(1, 0, 0),
+      ),
+    )
+    g.position.set(CASE.x1 - 0.8, USB_C.y, USB_C.z)
+
+    const metal = new THREE.MeshStandardMaterial({
+      color: METAL_COLOR,
+      roughness: 0.32,
+      metalness: 0.9,
+    })
+    const dark = new THREE.MeshStandardMaterial({ color: DARK_COLOR, roughness: 0.9 })
+
+    // A real receptacle is 8.94 x 3.16 mm with 1.58 mm ends.
+    const sleeve = new THREE.Mesh(extrudeBack(stadium(8.94, 3.16), 5), metal)
+    g.add(sleeve)
+
+    // Drawn a hair proud of the sleeve, so what reads is a dark mouth inside a metal rim. A hole
+    // in the extruded shape would do the same job and bring winding rules with it.
+    const mouth = new THREE.Mesh(extrudeBack(stadium(7.7, 2.0), 4.3), dark)
+    mouth.position.z = 0.01
+    g.add(mouth)
+
+    const tongue = new THREE.Mesh(
+      new THREE.BoxGeometry(6.6, 0.62, 1.7),
+      new THREE.MeshStandardMaterial({ color: 0xb9bfc8, roughness: 0.5, metalness: 0.3 }),
+    )
+    tongue.position.set(0, 0, -1.6)
+    g.add(tongue)
+
+    // Backs the whole opening, so the case interior is not visible through the gap around the
+    // connector -- the case cutout is 12.9 x 7.4, much larger than the port.
+    const backing = new THREE.Mesh(new THREE.BoxGeometry(13.6, 8.1, 1), dark)
+    backing.position.set(0, 0, -6.2)
+    g.add(backing)
+
+    return g
+  }
+
+  /**
+   * The assembly's own bounding box.
+   *
+   * Box3.setFromObject would be the obvious thing, but it measures in world space, and by the time
+   * the model lands the rig is already turned to its resting angle -- so that returns the
+   * axis-aligned box of a turned object, which is both larger than the case and off-centre.
+   */
+  private localBox() {
+    const box = new THREE.Box3()
+    const walk = (o: THREE.Object3D, parent: THREE.Matrix4) => {
+      o.updateMatrix()
+      const m = parent.clone().multiply(o.matrix)
+      const mesh = o as THREE.Mesh
+      if (mesh.geometry) {
+        mesh.geometry.computeBoundingBox()
+        box.union(mesh.geometry.boundingBox!.clone().applyMatrix4(m))
+      }
+      for (const c of o.children) walk(c, m)
     }
-    // rotation moves the part about its own origin, which is not its centre; correct for that.
-    const offset = mid.clone().applyEuler(mesh.rotation)
-    mesh.position.sub(offset)
+    for (const child of this.model.children) walk(child, new THREE.Matrix4())
+    return box
   }
 
   /** The physical panel: a fixed rectangle in the aperture, 3:4 like the 240x320 it is.
@@ -259,22 +351,18 @@ export class ControllerScene {
    *  turns the image on the glass, not the glass -- so that is handled on the texture. */
   private fitScreen() {
     if (!this.screenMesh) return
-    const alongX = APERTURE.x1 - APERTURE.x0 // 70 mm, the panel's long axis
-    const alongY = APERTURE.y1 - APERTURE.y0 // 50 mm, its short one
+    const w = APERTURE.y1 - APERTURE.y0 - BEZEL.side * 2 // 46 mm across
+    const h = (w * 320) / 240 // 61.3 mm along, so the pixels stay square
 
-    let h = alongX
-    let w = (h * 240) / 320
-    if (w > alongY) {
-      w = alongY
-      h = (w * 320) / 240
-    }
     this.screenMesh.geometry.dispose()
-    // Local width runs along the case's Y and local height along its X, once the rotation
-    // below puts the texture's "up" on +X.
+    // Local width runs along the case's Y and local height along its X. +PI/2, not -PI/2: the
+    // case is held USB-C down, so the UI's "up" is the case's -X.
     this.screenMesh.geometry = new THREE.PlaneGeometry(w, h)
-    this.screenMesh.rotation.set(0, 0, -Math.PI / 2)
+    this.screenMesh.rotation.set(0, 0, Math.PI / 2)
+    // -X is up, so the top bezel is measured from the aperture's low X edge. The remainder falls
+    // below the panel, which is why the bottom border is the widest one.
     this.screenMesh.position.set(
-      (APERTURE.x0 + APERTURE.x1) / 2,
+      APERTURE.x0 + BEZEL.top + h / 2,
       (APERTURE.y0 + APERTURE.y1) / 2,
       CASE.z1 - SCREEN_INSET,
     )
@@ -289,10 +377,10 @@ export class ControllerScene {
 
   private frameCamera(box: THREE.Box3) {
     const size = box.getSize(new THREE.Vector3())
-    // Not the bounding sphere: the case is 19 mm thick against 75 long, and a sphere around
-    // that is mostly empty, which pushes the camera far enough back to leave the demo small.
-    // What actually matters is how wide and tall it gets as it turns, which for a box is the
-    // diagonal of the face in play.
+    // Not the bounding sphere: the case is 19 mm thick against 75 long, and a sphere around that
+    // is mostly empty, which pushes the camera far enough back to leave the demo small. What
+    // actually matters is how wide and tall it gets as it turns, which for a box is the diagonal
+    // of the face in play.
     this.fitHalf = {
       w: Math.hypot(size.x, size.z) * 0.5,
       h: Math.hypot(size.y, size.z) * 0.5,
@@ -322,36 +410,10 @@ export class ControllerScene {
     el.addEventListener("pointercancel", this.onUp)
   }
 
-  /** Where a client point lands on the screen mesh, in canvas pixels, or null if it misses. */
-  private pick(e: PointerEvent): { screen: ScreenHit | null; button: boolean } {
-    const r = this.renderer.domElement.getBoundingClientRect()
-    this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1))
-    this.raycaster.setFromCamera(this.ndc, this.camera)
-
-    // The case is in here only to occlude: whichever of the three the ray reaches first wins.
-    const targets: THREE.Object3D[] = []
-    if (this.screenMesh) targets.push(this.screenMesh)
-    if (this.bigButtonHit) targets.push(this.bigButtonHit)
-    if (this.caseMesh) targets.push(this.caseMesh)
-    const hits = this.raycaster.intersectObjects(targets, false)
-    if (hits.length === 0) return { screen: null, button: false }
-
-    const hit = hits[0]
-    if (hit.object === this.bigButtonHit) return { screen: null, button: true }
-    if (hit.object !== this.screenMesh || !hit.uv) return { screen: null, button: false }
-    return {
-      screen: {
-        x: Math.round(hit.uv.x * (this.source.width || 240)),
-        y: Math.round((1 - hit.uv.y) * (this.source.height || 320)),
-      },
-      button: false,
-    }
-  }
-
   /** Keep tracking a drag that leaves the canvas.
    *
-   *  setPointerCapture throws for a pointer the element does not currently own, and a capture
-   *  that fails must never swallow the press that came with it. */
+   *  setPointerCapture throws for a pointer the element does not currently own, and a capture that
+   *  fails must never swallow the press that came with it. */
   private capture(e: PointerEvent) {
     try {
       this.renderer.domElement.setPointerCapture(e.pointerId)
@@ -360,8 +422,41 @@ export class ControllerScene {
     }
   }
 
+  /** Where a client point lands, in canvas pixels for the screen, or null if it misses.
+   *
+   *  `glass` is the bezel: not somewhere to tap the UI, but still the screen as far as "let me
+   *  look at this head-on" is concerned. */
+  private pick(e: PointerEvent): { screen: ScreenHit | null; button: boolean; glass: boolean } {
+    const r = this.renderer.domElement.getBoundingClientRect()
+    this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1))
+    this.raycaster.setFromCamera(this.ndc, this.camera)
+
+    // The case is in here only to occlude: whichever of the three the ray reaches first wins.
+    const targets: THREE.Object3D[] = []
+    if (this.screenMesh) targets.push(this.screenMesh)
+    if (this.glassMesh) targets.push(this.glassMesh)
+    if (this.bootButtonHit) targets.push(this.bootButtonHit)
+    if (this.caseMesh) targets.push(this.caseMesh)
+    const miss = { screen: null, button: false, glass: false }
+    const hits = this.raycaster.intersectObjects(targets, false)
+    if (hits.length === 0) return miss
+
+    const hit = hits[0]
+    if (hit.object === this.bootButtonHit) return { screen: null, button: true, glass: false }
+    if (hit.object === this.glassMesh) return { screen: null, button: false, glass: true }
+    if (hit.object !== this.screenMesh || !hit.uv) return miss
+    return {
+      screen: {
+        x: Math.round(hit.uv.x * (this.source.width || 240)),
+        y: Math.round((1 - hit.uv.y) * (this.source.height || 320)),
+      },
+      button: false,
+      glass: false,
+    }
+  }
+
   private onDown = (e: PointerEvent) => {
-    const { screen, button } = this.pick(e)
+    const { screen, button, glass } = this.pick(e)
     this.last = { x: e.clientX, y: e.clientY }
 
     if (button) {
@@ -378,8 +473,9 @@ export class ControllerScene {
       return
     }
 
-    if (screen && !this.focused) {
-      // Clicking the screen while it is angled away means "let me use it", not "tap the UI".
+    if ((screen || glass) && !this.focused) {
+      // Clicking the screen while it is angled away means "let me use it", not "tap the UI". The
+      // bezel counts: at this angle it is a couple of millimetres, and nobody aims for it.
       this.setFocused(true)
       return
     }
@@ -406,7 +502,12 @@ export class ControllerScene {
     if (e.pointerType === "mouse") {
       this.targetPitch = clamp(this.targetPitch - dy * 0.009, -0.9, 0.9)
     }
-    if (this.focused) this.setFocused(false)
+    if (this.focused) {
+      // Not setFocused(false), which would snap the pose back to the resting angle and only then
+      // apply the drag. Turning something you are looking at should start where it is.
+      this.focused = false
+      this.cb.onFocusChange(false)
+    }
   }
 
   private onUp = (e: PointerEvent) => {
@@ -444,15 +545,16 @@ export class ControllerScene {
   render() {
     if (this.disposed) return
 
-    // Ease towards the target pose. Framerate-independent enough for a demo, and it means a
-    // focus change reads as the object turning rather than cutting.
+    // Ease towards the target pose. Framerate-independent enough for a demo, and it means a focus
+    // change reads as the object turning rather than cutting.
     this.yaw += (this.targetYaw - this.yaw) * 0.12
     this.pitch += (this.targetPitch - this.pitch) * 0.12
     this.rig.rotation.set(this.pitch, this.yaw, 0)
 
-    if (this.bigButton) {
-      const want = this.pressedButton ? this.bigButtonHome - PRESS_TRAVEL : this.bigButtonHome
-      this.bigButton.position.x += (want - this.bigButton.position.x) * 0.35
+    if (this.bootButton) {
+      // The cap stands proud along +Y, so a press sinks it the other way.
+      const want = this.pressedButton ? this.bootButtonHome - PRESS_TRAVEL : this.bootButtonHome
+      this.bootButton.position.y += (want - this.bootButton.position.y) * 0.35
     }
 
     // The panel swaps dimensions when the UI rotates to Landscape.
@@ -465,8 +567,6 @@ export class ControllerScene {
     this.texture.needsUpdate = true
     this.renderer.render(this.scene, this.camera)
   }
-
-  private lastCanvas = ""
 
   private resize = () => {
     const w = this.mount.clientWidth || 360

@@ -15,7 +15,9 @@ type OasModule = {
   _oas_height: () => number
   _oas_framebuffer: () => number
   _oas_pointer: (x: number, y: number, down: number) => void
-  /** The BOOT button on the side of the case: tap cycles presets, hold airs the car up.
+  /** The BOOT button: the upper of the two on the case's top right. Hold it and let go to start
+   *  picking a preset, then tap once per preset; the lower button is power, which is hardware the
+   *  preview does not simulate.
    *
    *  Optional: it arrived with the firmware's boot-button preview support, and the demo is
    *  rebuilt from firmware main on its own schedule, so an older artifact may not export it. */
@@ -43,9 +45,9 @@ type Input =
  *
  * The case is the printed part from the firmware repo's `3d Prints/`, and the screen is not a
  * picture of the UI: it is `Wireless_Controller/src/ui` compiled to WebAssembly, the same C++ the
- * device runs, rendering through LVGL into a canvas that becomes a texture. The button on the side
- * drives the firmware's own bootButtonFunctionality(), so a tap cycles presets and a hold airs the
- * simulated car up. See tools/ui_preview/web/ in gopro2027/ArduinoAirSuspensionController.
+ * device runs, rendering through LVGL into a canvas that becomes a texture. The BOOT button drives
+ * the firmware's own bootButtonFunctionality(), so holding it starts the preset picker exactly as
+ * it does on the bench. See tools/ui_preview/web/ in gopro2027/ArduinoAirSuspensionController.
  */
 export default function LvglControllerDemo() {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -229,7 +231,7 @@ export default function LvglControllerDemo() {
         className="ctrl-mount"
         ref={mountRef}
         role="img"
-        aria-label="A 3D model of the OAS-MAN controller running its real firmware. Drag to turn it, click the screen to look at it head-on, and press the button on the side to air the car up."
+        aria-label="A 3D model of the OAS-MAN controller running its real firmware. Drag to turn it, click the screen to look at it head-on, and hold the BOOT button on the top right to choose a preset."
       />
 
       <div className="ctrl-hint oas-mono">
