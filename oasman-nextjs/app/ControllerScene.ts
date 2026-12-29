@@ -34,6 +34,12 @@ const USB_C = { y: -60.25, z: 11.09 }
 const BOOT_BUTTON = { x: 41.71, z: 11.45 }
 const POWER_BUTTON = { x: 57.3, z: 11.45 }
 
+/** The four countersunk holes in the rear face, at z = 0. */
+const SCREWS = { x: [34.28, 94.29], y: [-80.7, -39.8], dia: 5.3 }
+
+/** The etched badge on the rear, sized to clear the screws. */
+const ETCH = { x: 64.41, y: -60.25, size: 30 }
+
 /** The invisible target around the BOOT button, in millimetres: roomy enough to hit.
  *
  *  Kept clear of the power button 15.6 mm away, so a click never picks the wrong one. */
@@ -60,6 +66,7 @@ const CASE_COLOR = 0x15171c
 const BUTTON_COLOR = 0x2b2f38
 const METAL_COLOR = 0x8b9099
 const DARK_COLOR = 0x05060a
+const ETCH_COLOR = 0x737b88
 
 export type ScreenHit = { x: number; y: number }
 
@@ -115,6 +122,7 @@ export class ControllerScene {
   private bootButtonHit: THREE.Mesh | null = null
   private bootButtonHome = 0
   private texture: THREE.CanvasTexture
+  private etchTexture: THREE.Texture | null = null
 
   private raycaster = new THREE.Raycaster()
   private ndc = new THREE.Vector2()
@@ -226,6 +234,7 @@ export class ControllerScene {
     this.model.add(hit)
 
     this.model.add(this.buildUsbC())
+    this.model.add(this.buildScrews())
 
     // The glass, filling the aperture edge to edge. The lit area is smaller than the hole it sits
     // in, so without this the ends of the aperture show the case interior instead of black bezel.
@@ -258,6 +267,9 @@ export class ControllerScene {
     // Fit against the box as the camera sees it at rest, which is after root stands it upright.
     this.root.updateMatrix()
     this.frameCamera(local.applyMatrix4(this.root.matrix))
+
+    // Last, and allowed to fail quietly: the badge is decoration, not the demo.
+    this.loadEtch()
   }
 
   /** Stand a printed-flat button cap up in its +Y wall opening. */
@@ -320,6 +332,77 @@ export class ControllerScene {
     g.add(backing)
 
     return g
+  }
+
+  /** Four countersunk screws in the rear face. */
+  private buildScrews() {
+    const g = new THREE.Group()
+    const steel = new THREE.MeshStandardMaterial({
+      color: 0x20242b,
+      roughness: 0.38,
+      metalness: 0.85,
+    })
+    const socket = new THREE.MeshStandardMaterial({ color: 0x040507, roughness: 0.95 })
+
+    for (const x of SCREWS.x) {
+      for (const y of SCREWS.y) {
+        // A countersunk head: wide at the rear face, tapering into the case.
+        const head = new THREE.Mesh(
+          new THREE.CylinderGeometry(SCREWS.dia / 2 - 0.15, 1.5, 1.6, 24),
+          steel,
+        )
+        head.rotation.x = Math.PI / 2 // the cylinder's axis is Y by default; stand it along Z
+        head.position.set(x, y, 0.82)
+        g.add(head)
+
+        // The hex socket, sunk just below the head's face.
+        const hex = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 0.9, 6), socket)
+        hex.rotation.x = Math.PI / 2
+        hex.position.set(x, y, 0.42)
+        g.add(hex)
+      }
+    }
+    return g
+  }
+
+  /** The badge, etched into the rear face. */
+  private loadEtch() {
+    new THREE.TextureLoader().load(
+      `${MODELS}/oasman-etch.png`,
+      (tex) => {
+        if (this.disposed) return
+        this.etchTexture = tex
+        const plane = new THREE.Mesh(
+          new THREE.PlaneGeometry(ETCH.size, ETCH.size),
+          new THREE.MeshStandardMaterial({
+            color: ETCH_COLOR,
+            alphaMap: tex,
+            transparent: true,
+            roughness: 0.95,
+            metalness: 0,
+            // Flat against an opaque face, so there is nothing behind it to sort against.
+            depthWrite: false,
+          }),
+        )
+        // Face out the back, with the badge upright: the case's -X is up on screen, and a viewer
+        // behind it sees the case's -Y to their right.
+        plane.setRotationFromMatrix(
+          new THREE.Matrix4().makeBasis(
+            new THREE.Vector3(0, -1, 0),
+            new THREE.Vector3(-1, 0, 0),
+            new THREE.Vector3(0, 0, -1),
+          ),
+        )
+        // A hair proud of z = 0, or it fights the rear face for the same pixels. Model-local, so
+        // the centring offset the group already carries applies to it too.
+        plane.position.set(ETCH.x, ETCH.y, -0.02)
+        this.model.add(plane)
+      },
+      undefined,
+      () => {
+        /* no badge; the controller is still the controller */
+      },
+    )
   }
 
   /**
@@ -586,6 +669,7 @@ export class ControllerScene {
     el.removeEventListener("pointerup", this.onUp)
     el.removeEventListener("pointercancel", this.onUp)
     this.texture.dispose()
+    this.etchTexture?.dispose()
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh
       if (m.geometry) m.geometry.dispose()

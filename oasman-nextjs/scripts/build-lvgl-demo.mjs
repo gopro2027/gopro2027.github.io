@@ -17,7 +17,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs"
-import { gzipSync } from "node:zlib"
+import { deflateSync, gzipSync, inflateSync } from "node:zlib"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -37,6 +37,12 @@ const INFO = join(OUT, "build-info.json")
 const MODELS = join(PROJECT, "public", "models")
 /** The printed case, as the firmware repo ships it for printing. */
 const CASE_STL = "3d Prints/Waveshare 2.8 Controller (2 buttons).stl"
+/** The badge, which the page etches into the rear of the case. Already in the sparse set, since
+ *  the same directory holds the splash the firmware itself draws at boot. */
+const SPLASH = "Wireless_Controller/device_libs/ws2p8/images/oasman_splash.png"
+/** How large a mask to make of it. The etch is 30 mm on a case that is 75 mm tall, so it is never
+ *  shown above a few hundred pixels; 384 keeps it crisp at a sixth of the splash's weight. */
+const ETCH_PX = 384
 
 const force = process.argv.includes("--force")
 
@@ -206,6 +212,183 @@ function splitCase(root) {
   return sizes
 }
 
+// ─── PNG, enough of it ────────────────────────────────────────────────────────────────────────
+// The mask could come from sharp, which Next.js happens to install. It is deliberately not used:
+// the demo workflow runs this script with no `npm install` at all, so anything out of
+// node_modules is simply absent there. zlib is in Node.
+
+function paeth(a, b, c) {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
+}
+
+/** Read an 8-bit RGBA PNG. Only the shape the splash actually is; anything else throws. */
+function readPng(path) {
+  const d = readFileSync(path)
+  if (d.readUInt32BE(0) !== 0x89504e47) throw new Error(`${path}: not a PNG`)
+
+  let w = 0
+  let h = 0
+  let depth = 0
+  let colour = 0
+  let interlace = 0
+  const idat = []
+  for (let i = 8; i + 8 <= d.length; ) {
+    const len = d.readUInt32BE(i)
+    const type = d.toString("latin1", i + 4, i + 8)
+    const body = d.subarray(i + 8, i + 8 + len)
+    if (type === "IHDR") {
+      w = body.readUInt32BE(0)
+      h = body.readUInt32BE(4)
+      depth = body[8]
+      colour = body[9]
+      interlace = body[12]
+    } else if (type === "IDAT") idat.push(body)
+    else if (type === "IEND") break
+    i += 12 + len
+  }
+  if (depth !== 8 || colour !== 6 || interlace !== 0)
+    throw new Error(
+      `${path}: expected 8-bit RGBA, non-interlaced (got depth ${depth}, colour ${colour}, interlace ${interlace})`,
+    )
+
+  const bpp = 4
+  const stride = w * bpp
+  const raw = inflateSync(Buffer.concat(idat))
+  const out = Buffer.alloc(h * stride)
+  let p = 0
+  for (let y = 0; y < h; y++) {
+    const filter = raw[p++]
+    const line = raw.subarray(p, p + stride)
+    p += stride
+    const cur = out.subarray(y * stride, (y + 1) * stride)
+    const up = y > 0 ? out.subarray((y - 1) * stride, y * stride) : null
+    for (let x = 0; x < stride; x++) {
+      const a = x >= bpp ? cur[x - bpp] : 0
+      const b = up ? up[x] : 0
+      const c = up && x >= bpp ? up[x - bpp] : 0
+      let v = line[x]
+      if (filter === 1) v += a
+      else if (filter === 2) v += b
+      else if (filter === 3) v += (a + b) >> 1
+      else if (filter === 4) v += paeth(a, b, c)
+      else if (filter !== 0) throw new Error(`${path}: unknown row filter ${filter}`)
+      cur[x] = v & 0xff
+    }
+  }
+  return { w, h, data: out }
+}
+
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    t[n] = c
+  }
+  return t
+})()
+
+function pngChunk(type, body) {
+  const out = Buffer.alloc(body.length + 12)
+  out.writeUInt32BE(body.length, 0)
+  out.write(type, 4, "latin1")
+  body.copy(out, 8)
+  let c = -1
+  const covered = out.subarray(4, 8 + body.length)
+  for (let i = 0; i < covered.length; i++) c = CRC_TABLE[(c ^ covered[i]) & 0xff] ^ (c >>> 8)
+  out.writeUInt32BE((c ^ -1) >>> 0, 8 + body.length)
+  return out
+}
+
+/** Write an 8-bit greyscale PNG. */
+function writeGreyPng(path, w, h, pixels) {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0)
+  ihdr.writeUInt32BE(h, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 0 // colour type: greyscale
+  const raw = Buffer.alloc(h * (w + 1))
+  for (let y = 0; y < h; y++) {
+    raw[y * (w + 1)] = 0 // row filter: none. Flat artwork deflates well without one.
+    pixels.copy(raw, y * (w + 1) + 1, y * w, (y + 1) * w)
+  }
+  writeFileSync(
+    path,
+    Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      pngChunk("IHDR", ihdr),
+      pngChunk("IDAT", deflateSync(raw, { level: 9 })),
+      pngChunk("IEND", Buffer.alloc(0)),
+    ]),
+  )
+}
+
+/**
+ * Turn the firmware's splash into the mask the page etches into the rear of the case.
+ *
+ * The splash is white artwork on a transparent field, so its alpha channel is the mark itself and
+ * the colour channels carry nothing. Taking alpha alone gives a greyscale image the page tints,
+ * at a fraction of the bytes.
+ */
+function makeEtch(root) {
+  const src = readPng(join(root, SPLASH))
+  const alpha = (x, y) =>
+    x < 0 || y < 0 || x >= src.w || y >= src.h ? 0 : src.data[(y * src.w + x) * 4 + 3]
+
+  // Trim to the artwork: the splash is padded for the device's screen, and keeping that padding
+  // would shrink the badge inside its own square on the case.
+  let x0 = src.w
+  let y0 = src.h
+  let x1 = -1
+  let y1 = -1
+  for (let y = 0; y < src.h; y++) {
+    for (let x = 0; x < src.w; x++) {
+      if (alpha(x, y) <= 8) continue
+      if (x < x0) x0 = x
+      if (x > x1) x1 = x
+      if (y < y0) y0 = y
+      if (y > y1) y1 = y
+    }
+  }
+  if (x1 < x0) throw new Error(`${SPLASH}: no opaque pixels to etch`)
+
+  // Sample a square window around the artwork rather than stretching its bounding box to one, so
+  // a round badge stays round. Outside the image reads as nothing etched.
+  const side = Math.max(x1 - x0 + 1, y1 - y0 + 1)
+  const wx = Math.round((x0 + x1 + 1 - side) / 2)
+  const wy = Math.round((y0 + y1 + 1 - side) / 2)
+
+  // Box filter. The badge is drawn far larger than it is ever shown at, so averaging whatever
+  // source pixels land in each cell is both the cheap answer and the right one.
+  const px = Buffer.alloc(ETCH_PX * ETCH_PX)
+  for (let ty = 0; ty < ETCH_PX; ty++) {
+    const ya = wy + Math.floor((ty * side) / ETCH_PX)
+    const yb = Math.max(wy + Math.floor(((ty + 1) * side) / ETCH_PX), ya + 1)
+    for (let tx = 0; tx < ETCH_PX; tx++) {
+      const xa = wx + Math.floor((tx * side) / ETCH_PX)
+      const xb = Math.max(wx + Math.floor(((tx + 1) * side) / ETCH_PX), xa + 1)
+      let sum = 0
+      let n = 0
+      for (let y = ya; y < yb; y++)
+        for (let x = xa; x < xb; x++) {
+          sum += alpha(x, y)
+          n++
+        }
+      px[ty * ETCH_PX + tx] = Math.round(sum / n)
+    }
+  }
+
+  mkdirSync(MODELS, { recursive: true })
+  const file = "oasman-etch.png"
+  writeGreyPng(join(MODELS, file), ETCH_PX, ETCH_PX, px)
+  const bytes = readFileSync(join(MODELS, file))
+  return { [file]: { bytes: bytes.length, gzipped: gzipSync(bytes, { level: 9 }).length } }
+}
+
 function main() {
   const sha = remoteSha()
   const prev = existsSync(INFO) ? JSON.parse(readFileSync(INFO, "utf8")) : null
@@ -217,7 +400,7 @@ function main() {
 
   const checkedOut = fetchFirmware(sha)
   const dist = runBuild()
-  const models = splitCase(FIRMWARE)
+  const models = { ...splitCase(FIRMWARE), ...makeEtch(FIRMWARE) }
 
   mkdirSync(OUT, { recursive: true })
 
