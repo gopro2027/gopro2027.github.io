@@ -1,8 +1,8 @@
 {
   "firmwareRepo": "https://github.com/gopro2027/ArduinoAirSuspensionController",
-  "firmwareRef": "boot-button-preview",
-  "firmwareSha": "29d4b654b17cf2ddc276581f63ecfe375c839f8d",
-  "builtAt": "2026-12-29T05:22:27.874Z",
+  "firmwareRef": "main",
+  "firmwareSha": "c801d4d70fc19083bceae7d9debb53fe463324db",
+  "builtAt": "2026-12-29T06:57:24.097Z",
   "sizes": {
     "oasman-ui.js": {
       "bytes": 8118,
