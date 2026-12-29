@@ -34,6 +34,9 @@ const CACHE = join(PROJECT, "node_modules", ".cache", "lvgl-demo")
 const FIRMWARE = join(CACHE, "firmware")
 const OUT = join(PROJECT, "public", "lvgl")
 const INFO = join(OUT, "build-info.json")
+const MODELS = join(PROJECT, "public", "models")
+/** The printed case, as the firmware repo ships it for printing. */
+const CASE_STL = "3d Prints/Waveshare 2.8 Controller (2 buttons).stl"
 
 const force = process.argv.includes("--force")
 
@@ -62,18 +65,21 @@ function fetchFirmware(sha) {
     mkdirSync(FIRMWARE, { recursive: true })
     log(`cloning firmware @ ${FIRMWARE_REF}`)
     git(["clone", "--filter=blob:none", "--no-checkout", "--depth", "1", "--branch", FIRMWARE_REF, FIRMWARE_REPO, FIRMWARE])
-    git(["sparse-checkout", "set", "--no-cone",
-      "Wireless_Controller/src",
-      "Wireless_Controller/include",
-      "Wireless_Controller/tools/ui_preview",
-      "Wireless_Controller/device_libs/ws2p8/images",
-      "Wireless_Controller/platformio.ini",
-      "ESP32_SHARED_LIBS/src",
-    ], { cwd: FIRMWARE })
   } else {
     log("updating firmware checkout")
     git(["fetch", "--depth", "1", "origin", FIRMWARE_REF], { cwd: FIRMWARE })
   }
+  // Set every run, not just on a fresh clone: adding a path here has to reach a cache that was
+  // made before it existed, or the build fails on a file the repo plainly has.
+  git(["sparse-checkout", "set", "--no-cone",
+    "Wireless_Controller/src",
+    "Wireless_Controller/include",
+    "Wireless_Controller/tools/ui_preview",
+    "Wireless_Controller/device_libs/ws2p8/images",
+    "/Wireless_Controller/platformio.ini", // leading slash: a single file, not a prefix
+    "ESP32_SHARED_LIBS/src",
+    `/${CASE_STL}`,
+  ], { cwd: FIRMWARE })
   git(["checkout", "--force", sha], { cwd: FIRMWARE })
   return git(["rev-parse", "HEAD"], { cwd: FIRMWARE })
 }
@@ -93,6 +99,109 @@ function runBuild() {
   return join(dirname(script), "build", "dist")
 }
 
+
+/** Read a binary STL into a flat list of triangles: a face normal, then three corners. */
+function readStl(path) {
+  const d = readFileSync(path)
+  const count = d.readUInt32LE(80)
+  if (d.length !== 84 + count * 50) throw new Error(`${path}: not a binary STL`)
+  const tris = []
+  for (let i = 0; i < count; i++) {
+    const at = 84 + i * 50
+    const v = []
+    for (let k = 0; k < 12; k++) v.push(d.readFloatLE(at + k * 4))
+    tris.push(v)
+  }
+  return tris
+}
+
+function writeStl(path, tris) {
+  const d = Buffer.alloc(84 + tris.length * 50)
+  d.write("OASMan split shell", 0, "ascii")
+  d.writeUInt32LE(tris.length, 80)
+  tris.forEach((t, i) => {
+    const at = 84 + i * 50
+    // Normals carried through rather than zeroed. The page shades these flat, which ignores
+    // them, but a file whose normals are all zero is only usable by a loader that recomputes
+    // them -- and that would be a trap for whoever opens one of these in anything else.
+    for (let k = 0; k < 12; k++) d.writeFloatLE(t[k], at + k * 4)
+  })
+  writeFileSync(path, d)
+}
+
+/**
+ * Split the printed case into its separate shells.
+ *
+ * The STL is a print layout, not an assembly: the case and the two button caps lie side by side on
+ * the bed as one mesh of three disconnected shells. The page needs them apart, so it can seat the
+ * caps in their wall openings and sink one when it is pressed. Shells are found by welding
+ * vertices and taking connected components, which is exact here because the parts do not touch.
+ */
+function splitCase(root) {
+  const tris = readStl(join(root, CASE_STL))
+
+  // Weld on a 0.1 micron grid: STL repeats every vertex per triangle, so shared corners only match
+  // once they are quantised.
+  const at = (t, c, a) => t[3 + c * 3 + a] // 3 past the face normal
+  const key = (t, c) => `${at(t, c, 0).toFixed(4)},${at(t, c, 1).toFixed(4)},${at(t, c, 2).toFixed(4)}`
+  const parent = new Map()
+  const find = (a) => {
+    while (parent.get(a) !== a) {
+      parent.set(a, parent.get(parent.get(a)))
+      a = parent.get(a)
+    }
+    return a
+  }
+  const union = (a, b) => {
+    for (const x of [a, b]) if (!parent.has(x)) parent.set(x, x)
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent.set(ra, rb)
+  }
+  for (const t of tris) {
+    const k = [key(t, 0), key(t, 1), key(t, 2)]
+    union(k[0], k[1])
+    union(k[1], k[2])
+  }
+
+  const shells = new Map()
+  for (const t of tris) {
+    const r = find(key(t, 0))
+    if (!shells.has(r)) shells.set(r, [])
+    shells.get(r).push(t)
+  }
+
+  const parts = [...shells.values()].map((group) => {
+    const lo = [Infinity, Infinity, Infinity]
+    const hi = [-Infinity, -Infinity, -Infinity]
+    for (const t of group)
+      for (let c = 0; c < 3; c++)
+        for (let a = 0; a < 3; a++) {
+          const v = at(t, c, a)
+          if (v < lo[a]) lo[a] = v
+          if (v > hi[a]) hi[a] = v
+        }
+    return { group, volume: (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]) }
+  })
+  parts.sort((a, b) => b.volume - a.volume)
+
+  // Bail rather than guess: if the case is ever redrawn with a different number of loose parts,
+  // the names below would silently land on the wrong geometry.
+  if (parts.length !== 3)
+    throw new Error(`${CASE_STL}: expected 3 shells (case + 2 buttons), found ${parts.length}`)
+
+  mkdirSync(MODELS, { recursive: true })
+  const names = ["controller-case", "controller-button-large", "controller-button-small"]
+  const sizes = {}
+  parts.forEach((p, i) => {
+    const file = `${names[i]}.stl`
+    writeStl(join(MODELS, file), p.group)
+    const bytes = readFileSync(join(MODELS, file))
+    sizes[file] = { bytes: bytes.length, gzipped: gzipSync(bytes, { level: 9 }).length }
+  })
+  return sizes
+}
+
 function main() {
   const sha = remoteSha()
   const prev = existsSync(INFO) ? JSON.parse(readFileSync(INFO, "utf8")) : null
@@ -104,6 +213,7 @@ function main() {
 
   const checkedOut = fetchFirmware(sha)
   const dist = runBuild()
+  const models = splitCase(FIRMWARE)
 
   mkdirSync(OUT, { recursive: true })
 
@@ -133,6 +243,7 @@ function main() {
         firmwareSha: checkedOut,
         builtAt: new Date().toISOString(),
         sizes,
+        models,
       },
       null,
       2,
@@ -142,7 +253,9 @@ function main() {
   log(`firmware ${checkedOut.slice(0, 12)}`)
   for (const [f, s] of Object.entries(sizes))
     log(`  ${f.padEnd(16)} ${s.bytes} raw / ${s.gzipped} gzipped`)
-  log(`written to public/lvgl/ -- commit these`)
+  for (const [f, s] of Object.entries(models))
+    log(`  ${f.padEnd(30)} ${s.bytes} raw / ${s.gzipped} gzipped`)
+  log(`written to public/lvgl/ and public/models/ -- commit these`)
 }
 
 try {

@@ -772,68 +772,67 @@ html {
   pointer-events: none;
 }
 
-/* ─── Float — consumed by .ctrl-frame below ─── */
+/* ─── Float — consumed by .ctrl-stage below ─── */
 
 @keyframes floatY {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-8px); }
 }
-/* ─── Controller emulator (LVGL replica) ─── */
 
-.ctrl-frame {
+/* ─── Controller demo: the printed case in 3D, running the real firmware ─── */
+
+.ctrl-stage {
   position: relative;
-  width: clamp(260px, 88vw, 312px);
-  aspect-ratio: 3 / 4;
-  border-radius: 30px;
-  background: linear-gradient(155deg, #2c2c30, #131315);
-  padding: 12px;
-  box-shadow: 0 30px 60px -20px rgba(0, 0, 0, 0.85),
-    0 0 0 1px rgba(255, 255, 255, 0.06) inset;
-  animation: floatY 6s ease-in-out infinite;
+  width: clamp(280px, 92vw, 380px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
   user-select: none;
 }
 
-.ctrl-screen {
+.ctrl-mount {
   position: relative;
   width: 100%;
-  height: 100%;
-  border-radius: 18px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  background: linear-gradient(180deg, #1d2330 0%, #15171c 55%, #121212 100%);
+  aspect-ratio: 4 / 5;
+  animation: floatY 6s ease-in-out infinite;
+  /* The canvas fills this; the renderer sets its own pixel size on resize. */
 }
 
-.ctrl-canvas {
+.ctrl-mount canvas {
   display: block;
   width: 100%;
   height: 100%;
-  /* contain, not fill: the panel is 240x320, but rotating the UI to Landscape in Screen Settings
-     makes it 320x240, and stretching that to the portrait bezel would distort every glyph. */
-  object-fit: contain;
-  transition: opacity 0.4s ease;
-  /* pan-y leaves vertical page scrolling alive on a phone, where this frame is nearly the full
-     width. The cost is the statusbar pull-down gesture; taps, holds and horizontal tab swipes all
-     still reach the firmware. */
+  /* pan-y leaves vertical page scrolling alive on a phone, where the stage is nearly the full
+     width. Horizontal drags turn the model; vertical ones scroll past it. */
   touch-action: pan-y;
+  cursor: grab;
 }
 
-.ctrl-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1.5rem;
-  text-align: center;
+.ctrl-mount canvas:active {
+  cursor: grabbing;
 }
 
-.ctrl-overlay-text {
-  font-size: 0.7rem;
+.ctrl-hint {
+  min-height: 1.4rem;
+  font-size: 0.68rem;
   color: var(--oas-dim);
-  line-height: 1.6;
+  text-align: center;
+  line-height: 1.5;
 }
 
+.ctrl-hint-btn {
+  font: inherit;
+  color: var(--oas-air);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ctrl-hint-btn:hover {
+  text-decoration: underline;
+}
 
 /* ═══════════════════════════════════════════════════════════════════
    Responsive

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { ControllerScene, type ScreenHit } from "./ControllerScene"
+
 /** Where scripts/build-lvgl-demo.mjs puts the compiled firmware UI. */
 const BASE = "/lvgl"
 
@@ -13,6 +15,11 @@ type OasModule = {
   _oas_height: () => number
   _oas_framebuffer: () => number
   _oas_pointer: (x: number, y: number, down: number) => void
+  /** The BOOT button on the side of the case: tap cycles presets, hold airs the car up.
+   *
+   *  Optional: it arrived with the firmware's boot-button preview support, and the demo is
+   *  rebuilt from firmware main on its own schedule, so an older artifact may not export it. */
+  _oas_button?: (down: number) => void
 }
 
 /** Dynamic import the bundler cannot see.
@@ -26,25 +33,39 @@ const importRuntime = new Function("url", "return import(url)") as (
 
 type Status = "idle" | "loading" | "running" | "failed"
 
+/** One thing the user did to the controller, waiting to be handed to the firmware. */
+type Input =
+  | { kind: "screen"; x: number; y: number; down: boolean }
+  | { kind: "button"; down: boolean }
+
 /**
- * The real controller firmware UI, compiled to WebAssembly.
+ * The real controller, in three dimensions.
  *
- * This is not a re-creation: it is `Wireless_Controller/src/ui` from the firmware repo, the same
- * C++ the device runs, rendering through LVGL into a canvas and talking to a simulated manifold.
- * See tools/ui_preview/web/ in gopro2027/ArduinoAirSuspensionController.
+ * The case is the printed part from the firmware repo's `3d Prints/`, and the screen is not a
+ * picture of the UI: it is `Wireless_Controller/src/ui` compiled to WebAssembly, the same C++ the
+ * device runs, rendering through LVGL into a canvas that becomes a texture. The button on the side
+ * drives the firmware's own bootButtonFunctionality(), so a tap cycles presets and a hold airs the
+ * simulated car up. See tools/ui_preview/web/ in gopro2027/ArduinoAirSuspensionController.
  */
 export default function LvglControllerDemo() {
   const hostRef = useRef<HTMLDivElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const mountRef = useRef<HTMLDivElement | null>(null)
   const modRef = useRef<OasModule | null>(null)
   const rafRef = useRef<number | null>(null)
+  const sceneRef = useRef<ControllerScene | null>(null)
+  /** LVGL paints here. It never enters the DOM -- Three.js takes it as a texture source. */
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  /** Input waiting for the firmware, one step per frame. See pushInput. */
+  const inputRef = useRef<Input[]>([])
+
   const [status, setStatus] = useState<Status>("idle")
+  const [focused, setFocused] = useState(false)
 
   // Refs, not state: the frame loop and the observers read these without re-subscribing, and a
   // re-render must never tear down the running module.
-  const activeRef = useRef(false)   // visible AND tab in foreground -> the loop should run
-  const visibleRef = useRef(false)  // last word from the IntersectionObserver
-  const startedRef = useRef(false)  // the wasm is fetched exactly once
+  const activeRef = useRef(false) // visible AND tab in foreground -> the loop should run
+  const visibleRef = useRef(false) // last word from the IntersectionObserver
+  const startedRef = useRef(false) // the wasm is fetched exactly once
 
   const stopLoop = useCallback(() => {
     if (rafRef.current !== null) {
@@ -54,37 +75,48 @@ export default function LvglControllerDemo() {
   }, [])
 
   const startLoop = useCallback(() => {
-    const mod = modRef.current
+    if (rafRef.current !== null) return
     const canvas = canvasRef.current
-    if (!mod || !canvas || rafRef.current !== null) return
+    if (!canvas) return
     const ctx = canvas.getContext("2d")
     if (!ctx) return
 
     const frame = () => {
       rafRef.current = null
-      if (!activeRef.current || !modRef.current) return
+      if (!activeRef.current) return
       const m = modRef.current
 
-      m._oas_tick()
+      if (m) {
+        // One input per frame, before the tick that will read it. The firmware samples the
+        // touch panel and the button once per tick, so a press and its release applied between
+        // two ticks cancel out and the tap never happened -- which is exactly what a fast tap
+        // is. Spacing them over frames means every press is seen at least once.
+        const next = inputRef.current.shift()
+        if (next?.kind === "screen") m._oas_pointer(next.x, next.y, next.down ? 1 : 0)
+        else if (next?.kind === "button") m._oas_button?.(next.down ? 1 : 0)
 
-      // Both change when the UI is rotated to Landscape in Screen Settings, so they are re-read
-      // every frame rather than captured once.
-      const w = m._oas_width()
-      const h = m._oas_height()
-      if (w > 0 && h > 0) {
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w
-          canvas.height = h
+        m._oas_tick()
+
+        // Both change when the UI is rotated to Landscape in Screen Settings, so they are re-read
+        // every frame rather than captured once.
+        const w = m._oas_width()
+        const h = m._oas_height()
+        if (w > 0 && h > 0) {
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w
+            canvas.height = h
+          }
+          // HEAPU8.buffer is re-read each frame: ALLOW_MEMORY_GROWTH detaches the old one when the
+          // heap grows, which would leave a cached view pointing at nothing.
+          const ptr = m._oas_framebuffer()
+          // Cast: emscripten types HEAPU8's buffer as ArrayBufferLike, which admits
+          // SharedArrayBuffer; ImageData only takes an ArrayBuffer-backed view.
+          const pixels = new Uint8ClampedArray(m.HEAPU8.buffer as ArrayBuffer, ptr, w * h * 4)
+          ctx.putImageData(new ImageData(pixels, w, h), 0, 0)
         }
-        // HEAPU8.buffer is re-read each frame: ALLOW_MEMORY_GROWTH detaches the old one when the
-        // heap grows, which would leave a cached view pointing at nothing.
-        const ptr = m._oas_framebuffer()
-        // Cast: emscripten types HEAPU8's buffer as ArrayBufferLike, which admits
-        // SharedArrayBuffer; ImageData only takes an ArrayBuffer-backed view.
-        const pixels = new Uint8ClampedArray(m.HEAPU8.buffer as ArrayBuffer, ptr, w * h * 4)
-        ctx.putImageData(new ImageData(pixels, w, h), 0, 0)
       }
 
+      sceneRef.current?.render()
       rafRef.current = requestAnimationFrame(frame)
     }
 
@@ -94,9 +126,53 @@ export default function LvglControllerDemo() {
   /** Run the loop exactly when the demo is on screen and the tab is in front. */
   const sync = useCallback(() => {
     activeRef.current = visibleRef.current && !document.hidden
-    if (activeRef.current && modRef.current) startLoop()
+    if (activeRef.current) startLoop()
     else stopLoop()
   }, [startLoop, stopLoop])
+
+  // ─── The scene ───
+  // Built immediately, before the wasm lands: the case is 38 KB of STL and showing it right away
+  // is the difference between a demo that appears and one that hangs on a blank panel.
+  useEffect(() => {
+    const mount = mountRef.current
+    if (!mount) return
+
+    const canvas = document.createElement("canvas")
+    canvas.width = 240
+    canvas.height = 320
+    const ctx = canvas.getContext("2d")
+    if (ctx) {
+      ctx.fillStyle = "#05070d"
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    }
+    canvasRef.current = canvas
+
+    // Queue an input. Consecutive events of the same kind and state collapse, so a drag does
+    // not build a backlog, but a press is never merged into its own release.
+    const pushInput = (next: Input) => {
+      const q = inputRef.current
+      const last = q[q.length - 1]
+      if (last && last.kind === next.kind && last.down === next.down) q[q.length - 1] = next
+      else q.push(next)
+    }
+
+    const scene = new ControllerScene(mount, canvas, {
+      onScreen: (hit: ScreenHit | null, down: boolean) => {
+        // Released off the panel: LVGL still needs to see the lift, or the widget stays held.
+        const at = hit ?? { x: 0, y: 0 }
+        if (hit || !down) pushInput({ kind: "screen", x: at.x, y: at.y, down })
+      },
+      onButton: (down: boolean) => pushInput({ kind: "button", down }),
+      onFocusChange: setFocused,
+    })
+    sceneRef.current = scene
+
+    return () => {
+      scene.dispose()
+      sceneRef.current = null
+      canvasRef.current = null
+    }
+  }, [])
 
   // ─── Load on first sight, and only then ───
   // The wasm is ~300 KB gzipped; someone who never scrolls to the demo should never pay for it.
@@ -147,86 +223,31 @@ export default function LvglControllerDemo() {
     }
   }, [sync, stopLoop])
 
-  // ─── Touch and mouse ───
-  const sendPointer = useCallback((e: React.PointerEvent<HTMLCanvasElement>, down: boolean) => {
-    const mod = modRef.current
-    const canvas = canvasRef.current
-    if (!mod || !canvas) return
-    const r = canvas.getBoundingClientRect()
-    if (r.width === 0 || r.height === 0) return
-    // Canvas is CSS-scaled off its native panel size, so client coords need the ratio applied.
-    const x = Math.round(((e.clientX - r.left) * canvas.width) / r.width)
-    const y = Math.round(((e.clientY - r.top) * canvas.height) / r.height)
-    mod._oas_pointer(x, y, down ? 1 : 0)
-  }, [])
-
-  const onDown = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
-      // The press goes through first: setPointerCapture throws for a pointer the element does not
-      // currently own, and a capture failure must never swallow the touch.
-      sendPointer(e, true)
-      // Capture so a drag that leaves the panel still tracks -- sliders and the colour picker
-      // depend on it.
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId)
-      } catch {
-        /* non-fatal: the drag just stops tracking once it leaves the canvas */
-      }
-    },
-    [sendPointer],
-  )
-
-  const onMove = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (e.buttons === 0 && e.pointerType === "mouse") return
-      sendPointer(e, true)
-    },
-    [sendPointer],
-  )
-
-  const onUp = useCallback(
-    (e: React.PointerEvent<HTMLCanvasElement>) => {
-      sendPointer(e, false)
-      try {
-        if (e.currentTarget.hasPointerCapture(e.pointerId))
-          e.currentTarget.releasePointerCapture(e.pointerId)
-      } catch {
-        /* nothing to release */
-      }
-    },
-    [sendPointer],
-  )
-
   return (
-    <div className="ctrl-frame" ref={hostRef}>
-      <div className="ctrl-screen">
-        <canvas
-          ref={canvasRef}
-          className="ctrl-canvas"
-          width={240}
-          height={320}
-          role="img"
-          aria-label="OAS-MAN controller firmware running in your browser. Hold the arrows to air the car up or down, and switch tabs at the bottom."
-          onPointerDown={onDown}
-          onPointerMove={onMove}
-          onPointerUp={onUp}
-          onPointerCancel={onUp}
-          style={{ opacity: status === "running" ? 1 : 0 }}
-        />
+    <div className="ctrl-stage" ref={hostRef}>
+      <div
+        className="ctrl-mount"
+        ref={mountRef}
+        role="img"
+        aria-label="A 3D model of the OAS-MAN controller running its real firmware. Drag to turn it, click the screen to look at it head-on, and press the button on the side to air the car up."
+      />
 
-        {status !== "running" && (
-          <div className="ctrl-overlay">
-            {status === "failed" ? (
-              <span className="oas-mono ctrl-overlay-text">
-                Demo unavailable — try the{" "}
-                <a href="/controller" style={{ color: "var(--oas-air)" }}>
-                  web controller
-                </a>
-              </span>
-            ) : (
-              <span className="oas-mono ctrl-overlay-text">Booting firmware…</span>
-            )}
-          </div>
+      <div className="ctrl-hint oas-mono">
+        {status === "failed" ? (
+          <span>
+            Demo unavailable — try the{" "}
+            <a href="/controller" style={{ color: "var(--oas-air)" }}>
+              web controller
+            </a>
+          </span>
+        ) : status !== "running" ? (
+          <span>Booting firmware…</span>
+        ) : focused ? (
+          <button type="button" className="ctrl-hint-btn" onClick={() => sceneRef.current?.setFocused(false)}>
+            ← Turn it back
+          </button>
+        ) : (
+          <span>Drag to turn · click the screen to use it</span>
         )}
       </div>
     </div>
