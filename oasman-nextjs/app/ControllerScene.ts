@@ -17,11 +17,9 @@ import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js"
 /** Where scripts/build-lvgl-demo.mjs puts the split shells and the etch mask. */
 const MODELS = "/models"
 
-// ─── Measured from controller-case.stl ────────────────────────────────────────────────────────
+// â”€â”€â”€ Measured from controller-case.stl â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 /** Outer faces of the case, in model millimetres. */
 const CASE = { x0: 26.76, x1: 102.06, y0: -86.75, y1: -33.75, z0: 0, z1: 19 }
-/** Inner cavity, i.e. the screen aperture: walls are 2.5 mm thick. */
-const APERTURE = { x0: 29.26, x1: 99.26, y0: -85.25, y1: -35.25 }
 
 /** The 12.9 x 7.4 mm opening in the +X wall. Not a button: the USB-C port lives behind it. */
 const USB_C = { y: -60.25, z: 11.09 }
@@ -46,15 +44,20 @@ const ETCH = { x: 64.41, y: -60.25, size: 30 }
 const BUTTON_HIT = { wide: 12, tall: 11, deep: 7 }
 /** How far the button sinks when pressed, in millimetres. */
 const PRESS_TRAVEL = 0.9
-/** The screen sits a hair below the top rim so the bezel reads as a bezel. */
-const SCREEN_INSET = 0.6
+/** How far a button cap sits into its wall, in millimetres. */
+const CAP_INSET = 0.6
 
-/** The black border between the glass and the lit area, in millimetres.
+/** The cover glass is bonded over the whole front, so it runs out to the case's own rounded
+ *  corners rather than sitting down inside the aperture. Fitting the mesh gives 2.49 mm at the
+ *  -X end and 2.80 at the +X; this is the larger of the two, so the glass never overhangs. */
+const CORNER_R = 2.8
+
+/** The black border between the glass edge and the lit area, in millimetres.
  *
- *  The glass fills the whole 70 x 50 aperture but the lit part does not, so fitting the panel to
- *  the aperture leaves daylight at its ends. Sides are even; whatever is left along the case's
- *  length after a 240x320 panel goes above and below, the larger share below: 3.5 up, 5.2 down. */
-const BEZEL = { side: 2, top: 3.5 }
+ *  Measured from the outside of the case, which is where the glass now reaches. Sides are even;
+ *  whatever is left along the case's length after a 240x320 panel goes above and below, the
+ *  larger share below: 4.0 up, 6.0 down. */
+const BEZEL = { side: 2, top: 4 }
 
 /** The case is 75 mm along X and 53 along Y, and it is held with X upright -- a tall remote.
  *
@@ -86,6 +89,19 @@ export type SceneCallbacks = {
 const ANGLED = { yaw: -0.62, pitch: 0.42 }
 /** Head-on, for actually using the UI. */
 const FOCUSED = { yaw: 0, pitch: 0 }
+
+/** A rounded rectangle, the shape of the case's front. Built in the XY plane, centred. */
+function roundedRect(w: number, h: number, r: number) {
+  const s = new THREE.Shape()
+  const x = w / 2 - r
+  const y = h / 2 - r
+  s.absarc(x, y, r, 0, Math.PI / 2, false)
+  s.absarc(-x, y, r, Math.PI / 2, Math.PI, false)
+  s.absarc(-x, -y, r, Math.PI, Math.PI * 1.5, false)
+  s.absarc(x, -y, r, Math.PI * 1.5, Math.PI * 2, false)
+  s.closePath()
+  return s
+}
 
 /** A rounded-end slot, the shape of a USB-C mouth. Built in the XY plane. */
 function stadium(w: number, h: number) {
@@ -183,7 +199,7 @@ export class ControllerScene {
     void this.load()
   }
 
-  // ─── Assembly ───────────────────────────────────────────────────────────────────────────────
+  // â”€â”€â”€ Assembly â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   private async load() {
     const loader = new STLLoader()
@@ -236,17 +252,18 @@ export class ControllerScene {
     this.model.add(this.buildUsbC())
     this.model.add(this.buildScrews())
 
-    // The glass, filling the aperture edge to edge. The lit area is smaller than the hole it sits
-    // in, so without this the ends of the aperture show the case interior instead of black bezel.
+    // The glass, over the whole front and out to the case's own corners. It is bonded on rather
+    // than dropped into the aperture, so it covers the rim too -- set down inside the opening it
+    // leaves a step around the edge, which is not what the device looks like.
     this.glassMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(APERTURE.y1 - APERTURE.y0, APERTURE.x1 - APERTURE.x0),
+      new THREE.ShapeGeometry(roundedRect(CASE.y1 - CASE.y0, CASE.x1 - CASE.x0, CORNER_R), 16),
       new THREE.MeshStandardMaterial({ color: 0x050607, roughness: 0.22, metalness: 0.1 }),
     )
     this.glassMesh.rotation.set(0, 0, Math.PI / 2)
     this.glassMesh.position.set(
-      (APERTURE.x0 + APERTURE.x1) / 2,
-      (APERTURE.y0 + APERTURE.y1) / 2,
-      CASE.z1 - SCREEN_INSET - 0.05,
+      (CASE.x0 + CASE.x1) / 2,
+      (CASE.y0 + CASE.y1) / 2,
+      CASE.z1 + 0.05, // a hair proud, the way cover glass sits
     )
     this.model.add(this.glassMesh)
 
@@ -282,7 +299,7 @@ export class ControllerScene {
     // The cap is printed lying down, so its 2.5 mm thickness is along Z. Turning it about X stands
     // that thickness along Y, pointing out of the wall.
     mesh.rotation.set(-Math.PI / 2, 0, 0)
-    mesh.position.set(x, CASE.y1 + size.z / 2 - SCREEN_INSET, z)
+    mesh.position.set(x, CASE.y1 + size.z / 2 - CAP_INSET, z)
     // The turn happens about the part's own origin, which the print layout left far from its
     // centre; this puts the centre where it was asked for.
     mesh.position.sub(mid.clone().applyEuler(mesh.rotation))
@@ -434,20 +451,20 @@ export class ControllerScene {
    *  turns the image on the glass, not the glass -- so that is handled on the texture. */
   private fitScreen() {
     if (!this.screenMesh) return
-    const w = APERTURE.y1 - APERTURE.y0 - BEZEL.side * 2 // 46 mm across
-    const h = (w * 320) / 240 // 61.3 mm along, so the pixels stay square
+    const w = CASE.y1 - CASE.y0 - BEZEL.side * 2 // 49 mm across
+    const h = (w * 320) / 240 // 65.3 mm along, so the pixels stay square
 
     this.screenMesh.geometry.dispose()
     // Local width runs along the case's Y and local height along its X. +PI/2, not -PI/2: the
     // case is held USB-C down, so the UI's "up" is the case's -X.
     this.screenMesh.geometry = new THREE.PlaneGeometry(w, h)
     this.screenMesh.rotation.set(0, 0, Math.PI / 2)
-    // -X is up, so the top bezel is measured from the aperture's low X edge. The remainder falls
-    // below the panel, which is why the bottom border is the widest one.
+    // -X is up, so the top bezel is measured from the case's low X edge. The remainder falls below
+    // the panel, which is why the bottom border is the widest one.
     this.screenMesh.position.set(
-      APERTURE.x0 + BEZEL.top + h / 2,
-      (APERTURE.y0 + APERTURE.y1) / 2,
-      CASE.z1 - SCREEN_INSET,
+      CASE.x0 + BEZEL.top + h / 2,
+      (CASE.y0 + CASE.y1) / 2,
+      CASE.z1 + 0.07, // just above the glass
     )
   }
 
@@ -483,7 +500,7 @@ export class ControllerScene {
     this.camera.lookAt(0, 0, 0)
   }
 
-  // ─── Interaction ────────────────────────────────────────────────────────────────────────────
+  // â”€â”€â”€ Interaction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   private bindPointer() {
     const el = this.renderer.domElement
@@ -622,7 +639,7 @@ export class ControllerScene {
     return this.focused
   }
 
-  // ─── Frame ──────────────────────────────────────────────────────────────────────────────────
+  // â”€â”€â”€ Frame â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   /** Called once per animation frame, after the firmware has repainted the source canvas. */
   render() {
