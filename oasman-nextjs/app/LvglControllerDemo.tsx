@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { ControllerScene, type ScreenHit } from "./ControllerScene"
+import { ControllerScene, type ButtonKind, type ScreenHit } from "./ControllerScene"
 
 /** Where scripts/build-lvgl-demo.mjs puts the compiled firmware UI. */
 const BASE = "/lvgl"
@@ -16,13 +16,23 @@ type OasModule = {
   _oas_framebuffer: () => number
   _oas_pointer: (x: number, y: number, down: number) => void
   /** The BOOT button: the upper of the two on the case's top right. Hold it and let go to start
-   *  picking a preset, then tap once per preset; the lower button is power, which is hardware the
-   *  preview does not simulate.
+   *  picking a preset, then tap once per preset.
    *
    *  Optional: it arrived with the firmware's boot-button preview support, and the demo is
    *  rebuilt from firmware main on its own schedule, so an older artifact may not export it. */
   _oas_button?: (down: number) => void
+  /** The power button: the lower of the two. A short press sleeps, a hold of a second or more
+   *  shuts down; the firmware's own PWR_Loop() decides which. Optional for the same reason. */
+  _oas_power?: (down: number) => void
+  /** 0 running, 1 asleep, 2 shut down. Optional for the same reason. */
+  _oas_power_state?: () => number
+  /** Panel backlight as a percentage, 0..100 -- Set_Backlight()'s own scale, not a byte.
+   *  Optional for the same reason. */
+  _oas_brightness?: () => number
 }
+
+/** What the firmware's power code has decided. Mirrors _oas_power_state(). */
+const POWER = { RUNNING: 0, ASLEEP: 1, OFF: 2 } as const
 
 /** Dynamic import the bundler cannot see.
  *
@@ -38,16 +48,17 @@ type Status = "idle" | "loading" | "running" | "failed"
 /** One thing the user did to the controller, waiting to be handed to the firmware. */
 type Input =
   | { kind: "screen"; x: number; y: number; down: boolean }
-  | { kind: "button"; down: boolean }
+  | { kind: "button"; which: ButtonKind; down: boolean }
 
 /**
  * The real controller, in three dimensions.
  *
  * The case is the printed part from the firmware repo's `3d Prints/`, and the screen is not a
  * picture of the UI: it is `Wireless_Controller/src/ui` compiled to WebAssembly, the same C++ the
- * device runs, rendering through LVGL into a canvas that becomes a texture. The BOOT button drives
- * the firmware's own bootButtonFunctionality(), so holding it starts the preset picker exactly as
- * it does on the bench. See tools/ui_preview/web/ in gopro2027/ArduinoAirSuspensionController.
+ * device runs, rendering through LVGL into a canvas that becomes a texture. Both side buttons are
+ * the firmware's own too: BOOT runs bootButtonFunctionality(), so holding it starts the preset
+ * picker exactly as it does on the bench, and power runs PWR_Loop(), so a short press sleeps and a
+ * hold shuts down. See tools/ui_preview/web/ in gopro2027/ArduinoAirSuspensionController.
  */
 export default function LvglControllerDemo() {
   const hostRef = useRef<HTMLDivElement | null>(null)
@@ -68,6 +79,10 @@ export default function LvglControllerDemo() {
   const activeRef = useRef(false) // visible AND tab in foreground -> the loop should run
   const visibleRef = useRef(false) // last word from the IntersectionObserver
   const startedRef = useRef(false) // the wasm is fetched exactly once
+  const offRef = useRef(false) // the firmware shut itself down; only a power press revives it
+  const litRef = useRef(true) // the backlight is on, so the panel is worth touching
+  const factoryRef = useRef<((opts?: Record<string, unknown>) => Promise<OasModule>) | null>(null)
+  const rebootingRef = useRef(false)
 
   const stopLoop = useCallback(() => {
     if (rafRef.current !== null) {
@@ -88,16 +103,29 @@ export default function LvglControllerDemo() {
       if (!activeRef.current) return
       const m = modRef.current
 
-      if (m) {
+      // A shut-down device still turns in your hand, so the scene keeps rendering below; what
+      // stops is the firmware, until a power press builds a fresh module.
+      if (m && !offRef.current) {
         // One input per frame, before the tick that will read it. The firmware samples the
-        // touch panel and the button once per tick, so a press and its release applied between
+        // touch panel and the buttons once per tick, so a press and its release applied between
         // two ticks cancel out and the tap never happened -- which is exactly what a fast tap
         // is. Spacing them over frames means every press is seen at least once.
         const next = inputRef.current.shift()
         if (next?.kind === "screen") m._oas_pointer(next.x, next.y, next.down ? 1 : 0)
-        else if (next?.kind === "button") m._oas_button?.(next.down ? 1 : 0)
+        else if (next?.kind === "button") {
+          if (next.which === "power") m._oas_power?.(next.down ? 1 : 0)
+          else m._oas_button?.(next.down ? 1 : 0)
+        }
 
         m._oas_tick()
+
+        // What the power code decided this tick. Sleeping and shutting down both take the
+        // backlight to zero on their way out, so the panel blacks itself; the state is read on
+        // top of that because a shutdown has to stop the loop and arm the reboot.
+        offRef.current = m._oas_power_state?.() === POWER.OFF
+        const lit = m._oas_brightness?.() ?? 100
+        litRef.current = lit > 0
+        sceneRef.current?.setBrightness(lit / 100)
 
         // Both change when the UI is rotated to Landscape in Screen Settings, so they are re-read
         // every frame rather than captured once.
@@ -132,6 +160,28 @@ export default function LvglControllerDemo() {
     else stopLoop()
   }, [startLoop, stopLoop])
 
+  /** Power on again after a shutdown.
+   *
+   *  The device leaves deep sleep by rebooting, so this does too: the module is discarded and a
+   *  fresh one built, which replays the splash, reloads the stored settings and comes up on the
+   *  home screen exactly as a cold boot does. */
+  const reboot = useCallback(async () => {
+    const factory = factoryRef.current
+    if (!factory || rebootingRef.current) return
+    rebootingRef.current = true
+    modRef.current = null
+    inputRef.current = []
+    try {
+      modRef.current = await factory({ locateFile: (f: string) => `${BASE}/${f}` })
+      offRef.current = false
+    } catch (err) {
+      console.error("[oasman] controller UI failed to restart", err)
+      setStatus("failed")
+    } finally {
+      rebootingRef.current = false
+    }
+  }, [])
+
   // ─── The scene ───
   // Built immediately, before the wasm lands: the case is 38 KB of STL and showing it right away
   // is the difference between a demo that appears and one that hangs on a blank panel.
@@ -160,11 +210,22 @@ export default function LvglControllerDemo() {
 
     const scene = new ControllerScene(mount, canvas, {
       onScreen: (hit: ScreenHit | null, down: boolean) => {
+        // A dark panel is one that is asleep or still booting. The device ignores touches then,
+        // so the demo does too, rather than letting an unseen tap land on a screen the user
+        // cannot see and leaving the UI somewhere else when it lights up.
+        if (!litRef.current) return
         // Released off the panel: LVGL still needs to see the lift, or the widget stays held.
         const at = hit ?? { x: 0, y: 0 }
         if (hit || !down) pushInput({ kind: "screen", x: at.x, y: at.y, down })
       },
-      onButton: (down: boolean) => pushInput({ kind: "button", down }),
+      onButton: (kind: ButtonKind, down: boolean) => {
+        // Once it is off, the case answers one thing: the power button, which starts it again.
+        if (offRef.current) {
+          if (kind === "power" && down) void reboot()
+          return
+        }
+        pushInput({ kind: "button", which: kind, down })
+      },
       onFocusChange: setFocused,
     })
     sceneRef.current = scene
@@ -174,7 +235,7 @@ export default function LvglControllerDemo() {
       sceneRef.current = null
       canvasRef.current = null
     }
-  }, [])
+  }, [reboot])
 
   // ─── Load on first sight, and only then ───
   // The wasm is ~300 KB gzipped; someone who never scrolls to the demo should never pay for it.
@@ -195,6 +256,7 @@ export default function LvglControllerDemo() {
         // .js, not emcc's .mjs: import() refuses anything the host does not label as
         // JavaScript, and .mjs is missing from enough MIME tables to be a real risk.
         const { default: factory } = await importRuntime(`${BASE}/oasman-ui.js`)
+        factoryRef.current = factory // a shutdown reboots by building a second module from it
         const mod = await factory({ locateFile: (f: string) => `${BASE}/${f}` })
         if (!mounted) return
         modRef.current = mod
@@ -231,7 +293,7 @@ export default function LvglControllerDemo() {
         className="ctrl-mount"
         ref={mountRef}
         role="img"
-        aria-label="A 3D model of the OAS-MAN controller running its real firmware. Drag to turn it, click the screen to look at it head-on, and hold the BOOT button on the top right to choose a preset."
+        aria-label="A 3D model of the OAS-MAN controller running its real firmware. Drag to turn it, click the screen to look at it head-on, hold the upper BOOT button on the top right to choose a preset, and press the lower power button to put it to sleep or hold it to switch it off."
       />
 
       <div className="ctrl-hint oas-mono">

@@ -17,7 +17,7 @@ import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js"
 /** Where scripts/build-lvgl-demo.mjs puts the split shells and the etch mask. */
 const MODELS = "/models"
 
-// â”€â”€â”€ Measured from controller-case.stl â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Measured from controller-case.stl ────────────────────────────────────────────────────────
 /** Outer faces of the case, in model millimetres. */
 const CASE = { x0: 26.76, x1: 102.06, y0: -86.75, y1: -33.75, z0: 0, z1: 19 }
 
@@ -26,9 +26,8 @@ const USB_C = { y: -60.25, z: 11.09 }
 
 /** The two 5.2 x 3.2 mm openings in the +Y wall.
  *
- *  +X points down on screen (see ROOT_TURN), so the smaller X is the upper of the two: that one is
- *  the BOOT button, which is the only one the firmware reads at runtime. The lower is the power
- *  button, wired to hardware the preview does not simulate, so it is geometry only. */
+ *  +X points down on screen (see ROOT_TURN), so the smaller X is the upper of the two: that one
+ *  is the BOOT button, and the lower is power. The firmware reads both. */
 const BOOT_BUTTON = { x: 41.71, z: 11.45 }
 const POWER_BUTTON = { x: 57.3, z: 11.45 }
 
@@ -38,9 +37,9 @@ const SCREWS = { x: [34.28, 94.29], y: [-80.7, -39.8], dia: 5.3 }
 /** The etched badge on the rear, sized to clear the screws. */
 const ETCH = { x: 64.41, y: -60.25, size: 30 }
 
-/** The invisible target around the BOOT button, in millimetres: roomy enough to hit.
+/** The invisible target around each button, in millimetres: roomy enough to hit.
  *
- *  Kept clear of the power button 15.6 mm away, so a click never picks the wrong one. */
+ *  Narrower than the 15.6 mm between them, so a click never picks the wrong one. */
 const BUTTON_HIT = { wide: 12, tall: 11, deep: 7 }
 /** How far the button sinks when pressed, in millimetres. */
 const PRESS_TRAVEL = 0.9
@@ -73,11 +72,14 @@ const ETCH_COLOR = 0x737b88
 
 export type ScreenHit = { x: number; y: number }
 
+/** The two buttons on the case's top right, top to bottom. */
+export type ButtonKind = "boot" | "power"
+
 export type SceneCallbacks = {
   /** A pointer landed on the screen, in canvas pixels. */
   onScreen: (hit: ScreenHit | null, down: boolean) => void
-  /** The BOOT button went down or up. */
-  onButton: (down: boolean) => void
+  /** One of the two side buttons went down or up. */
+  onButton: (kind: ButtonKind, down: boolean) => void
   /** The user asked to look at the screen head-on, by clicking it while angled away. */
   onFocusChange: (focused: boolean) => void
 }
@@ -133,10 +135,10 @@ export class ControllerScene {
   /** The dark glass filling the aperture, which the lit area sits inside. */
   private glassMesh: THREE.Mesh | null = null
   private caseMesh: THREE.Mesh | null = null
-  private bootButton: THREE.Mesh | null = null
-  /** An invisible, generous stand-in for the button, so the ray has something to hit. */
-  private bootButtonHit: THREE.Mesh | null = null
-  private bootButtonHome = 0
+  /** The two caps, each with the invisible stand-in the ray actually hits and the resting Y the
+   *  cap returns to. Same printed part, same behaviour; only what the firmware does with the
+   *  press differs. */
+  private buttons: { kind: ButtonKind; mesh: THREE.Mesh; hit: THREE.Mesh; home: number }[] = []
   private texture: THREE.CanvasTexture
   private etchTexture: THREE.Texture | null = null
 
@@ -152,7 +154,7 @@ export class ControllerScene {
   /** Set while a drag is orbiting, so the same gesture never also pokes the UI. */
   private orbiting = false
   private pressedScreen = false
-  private pressedButton = false
+  private pressedButton: ButtonKind | null = null
   private last = { x: 0, y: 0 }
   private fitHalf = { w: 0, h: 0 }
   private lastCanvas = ""
@@ -199,7 +201,7 @@ export class ControllerScene {
     void this.load()
   }
 
-  // â”€â”€â”€ Assembly â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Assembly ───────────────────────────────────────────────────────────────────────────────
 
   private async load() {
     const loader = new STLLoader()
@@ -225,29 +227,31 @@ export class ControllerScene {
     this.caseMesh = new THREE.Mesh(caseGeo, shell)
     this.model.add(this.caseMesh)
 
-    // Both caps are the same printed part, seated in the two +Y wall openings.
-    const boot = new THREE.Mesh(capGeo, cap)
-    this.seat(boot, capGeo, BOOT_BUTTON.x, BOOT_BUTTON.z)
-    this.bootButton = boot
-    this.bootButtonHome = boot.position.y
-    this.model.add(boot)
+    // Both caps are the same printed part, seated in the two +Y wall openings. BOOT is the upper
+    // one, nearer the top of the case as it is held; power is below it.
+    for (const [kind, at] of [
+      ["boot", BOOT_BUTTON],
+      ["power", POWER_BUTTON],
+    ] as const) {
+      const mesh = new THREE.Mesh(capGeo, cap)
+      this.seat(mesh, capGeo, at.x, at.z)
+      this.model.add(mesh)
 
-    const power = new THREE.Mesh(capGeo, cap)
-    this.seat(power, capGeo, POWER_BUTTON.x, POWER_BUTTON.z)
-    this.model.add(power)
+      // The cap is 6.4 x 4.4 mm and stands 2.5 mm proud, which from the resting angle is a sliver
+      // a few pixels tall -- too small to hit reliably with a mouse, let alone a thumb. This box
+      // is never drawn; it exists so the ray has a fair target. The case is raycast alongside it,
+      // so a click that lands on the case in front of the box still counts as a miss. The two
+      // boxes are 15.6 mm apart and 12 wide, so they do not overlap.
+      const hit = new THREE.Mesh(
+        new THREE.BoxGeometry(BUTTON_HIT.wide, BUTTON_HIT.deep, BUTTON_HIT.tall),
+        new THREE.MeshBasicMaterial(),
+      )
+      hit.visible = false
+      hit.position.set(at.x, CASE.y1 + BUTTON_HIT.deep / 2 - 1.5, at.z)
+      this.model.add(hit)
 
-    // The cap is 6.4 x 4.4 mm and stands 2.5 mm proud, which from the resting angle is a sliver a
-    // few pixels tall -- too small to hit reliably with a mouse, let alone a thumb. This box is
-    // never drawn; it exists so the ray has a fair target. The case is raycast alongside it, so a
-    // click that lands on the case in front of the box still counts as a miss.
-    const hit = new THREE.Mesh(
-      new THREE.BoxGeometry(BUTTON_HIT.wide, BUTTON_HIT.deep, BUTTON_HIT.tall),
-      new THREE.MeshBasicMaterial(),
-    )
-    hit.visible = false
-    hit.position.set(BOOT_BUTTON.x, CASE.y1 + BUTTON_HIT.deep / 2 - 1.5, BOOT_BUTTON.z)
-    this.bootButtonHit = hit
-    this.model.add(hit)
+      this.buttons.push({ kind, mesh, hit, home: mesh.position.y })
+    }
 
     this.model.add(this.buildUsbC())
     this.model.add(this.buildScrews())
@@ -500,7 +504,7 @@ export class ControllerScene {
     this.camera.lookAt(0, 0, 0)
   }
 
-  // â”€â”€â”€ Interaction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Interaction ────────────────────────────────────────────────────────────────────────────
 
   private bindPointer() {
     const el = this.renderer.domElement
@@ -526,7 +530,17 @@ export class ControllerScene {
    *
    *  `glass` is the bezel: not somewhere to tap the UI, but still the screen as far as "let me
    *  look at this head-on" is concerned. */
-  private pick(e: PointerEvent): { screen: ScreenHit | null; button: boolean; glass: boolean } {
+  /** Scale the panel by the firmware's backlight, 0..1.
+   *
+   *  Everything the device does to its own brightness arrives through here: the slider in Screen
+   *  Settings, the blackout while the splash renders, and the power code's dim-as-a-warning before
+   *  a shutdown. 0 is what asleep and off look like. */
+  setBrightness(level: number) {
+    const mat = this.screenMesh?.material as THREE.MeshBasicMaterial | undefined
+    mat?.color.setScalar(Math.min(1, Math.max(0, level)))
+  }
+
+  private pick(e: PointerEvent): { screen: ScreenHit | null; button: ButtonKind | null; glass: boolean } {
     const r = this.renderer.domElement.getBoundingClientRect()
     this.ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -(((e.clientY - r.top) / r.height) * 2 - 1))
     this.raycaster.setFromCamera(this.ndc, this.camera)
@@ -535,22 +549,23 @@ export class ControllerScene {
     const targets: THREE.Object3D[] = []
     if (this.screenMesh) targets.push(this.screenMesh)
     if (this.glassMesh) targets.push(this.glassMesh)
-    if (this.bootButtonHit) targets.push(this.bootButtonHit)
+    for (const b of this.buttons) targets.push(b.hit)
     if (this.caseMesh) targets.push(this.caseMesh)
-    const miss = { screen: null, button: false, glass: false }
+    const miss = { screen: null, button: null, glass: false }
     const hits = this.raycaster.intersectObjects(targets, false)
     if (hits.length === 0) return miss
 
     const hit = hits[0]
-    if (hit.object === this.bootButtonHit) return { screen: null, button: true, glass: false }
-    if (hit.object === this.glassMesh) return { screen: null, button: false, glass: true }
+    const pressed = this.buttons.find((b) => b.hit === hit.object)
+    if (pressed) return { screen: null, button: pressed.kind, glass: false }
+    if (hit.object === this.glassMesh) return { screen: null, button: null, glass: true }
     if (hit.object !== this.screenMesh || !hit.uv) return miss
     return {
       screen: {
         x: Math.round(hit.uv.x * (this.source.width || 240)),
         y: Math.round((1 - hit.uv.y) * (this.source.height || 320)),
       },
-      button: false,
+      button: null,
       glass: false,
     }
   }
@@ -560,8 +575,8 @@ export class ControllerScene {
     this.last = { x: e.clientX, y: e.clientY }
 
     if (button) {
-      this.pressedButton = true
-      this.cb.onButton(true)
+      this.pressedButton = button
+      this.cb.onButton(button, true)
       this.capture(e)
       return
     }
@@ -611,12 +626,12 @@ export class ControllerScene {
   }
 
   private onUp = (e: PointerEvent) => {
-    if (this.pressedButton) this.cb.onButton(false)
+    if (this.pressedButton) this.cb.onButton(this.pressedButton, false)
     if (this.pressedScreen) {
       const { screen } = this.pick(e)
       this.cb.onScreen(screen, false)
     }
-    this.pressedButton = false
+    this.pressedButton = null
     this.pressedScreen = false
     this.orbiting = false
     try {
@@ -639,7 +654,7 @@ export class ControllerScene {
     return this.focused
   }
 
-  // â”€â”€â”€ Frame â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─── Frame ──────────────────────────────────────────────────────────────────────────────────
 
   /** Called once per animation frame, after the firmware has repainted the source canvas. */
   render() {
@@ -651,10 +666,10 @@ export class ControllerScene {
     this.pitch += (this.targetPitch - this.pitch) * 0.12
     this.rig.rotation.set(this.pitch, this.yaw, 0)
 
-    if (this.bootButton) {
+    for (const b of this.buttons) {
       // The cap stands proud along +Y, so a press sinks it the other way.
-      const want = this.pressedButton ? this.bootButtonHome - PRESS_TRAVEL : this.bootButtonHome
-      this.bootButton.position.y += (want - this.bootButton.position.y) * 0.35
+      const want = this.pressedButton === b.kind ? b.home - PRESS_TRAVEL : b.home
+      b.mesh.position.y += (want - b.mesh.position.y) * 0.35
     }
 
     // The panel swaps dimensions when the UI rotates to Landscape.
